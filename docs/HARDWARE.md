@@ -98,7 +98,7 @@ and it has not been executed on a Pi by this project. Say that out loud before
 you buy one on the strength of it.
 
 The reasoning behind the guide is sound. Every image in the stack
-(`debian:trixie-slim`, `adguard/adguardhome`, `node:22-slim`, `postgres`) is
+(`debian:trixie-slim`, `adguard/adguardhome`, `node:24-slim`, `postgres`) is
 published for arm64. Nothing in `config/nftables/kids.nft`, the warden or
 `kidnet` is architecture-specific: it is nftables, iproute2, `nsenter` and
 bash. Raspberry Pi OS is Debian, so the Debian guide's host-side steps apply.

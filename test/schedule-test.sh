@@ -334,6 +334,33 @@ out=$(WORKER extend Younger 600 2>&1 || true)
 case "$out" in *"longer than"*) ok "an absurd extension is refused, and says why";;
   *) bad "an extension longer than the bedtime was not refused clearly: $out";; esac
 
+# THE EXTENSION MUST END. Observed 2026-09-23: thirty minutes granted at 20:38,
+# in a bedtime the worker had already asserted, left the child online all night.
+# The extension moved the window's start, the worker lifted its own block, and
+# when the extension ran out the release step saw "a window we asserted, now
+# unblocked", took the worker's own lift for a parent's, and honoured it until
+# morning. The meter then charged the next day's whole budget overnight.
+run "DELETE FROM schedules; DELETE FROM schedule_state; DELETE FROM category_state;
+     DELETE FROM schedule_extensions;"
+setwin $YNG -30 120
+WORKER apply >/dev/null
+chk "the extension test starts mid-bedtime, asserted" "true/bedtime" "$(state $YNG)"
+WORKER extend Younger 30 >/dev/null 2>&1
+chk "an extension granted mid-bedtime lets the child back on" "false/schedule-lifted" "$(state $YNG)"
+WORKER apply >/dev/null
+chk "and holds while it runs" "false/schedule-lifted" "$(state $YNG)"
+# Time passes: the extension's thirty minutes are up, the bedtime is not.
+run "UPDATE schedule_extensions SET until_ts = now() - interval '1 minute' WHERE child_id=$YNG;"
+WORKER apply >/dev/null
+chk "when the extension ends, the bedtime comes back" "true/bedtime" "$(state $YNG)"
+n=$(psql "SELECT count(*) FROM schedule_state WHERE child_id=$YNG AND released_key IS NOT NULL")
+chk "and the worker did not record its own lift as a parent's release" 0 "$n"
+# A parent's own 'on' after that is still a parent's, and still holds.
+KIDNET on Younger >/dev/null
+WORKER apply >/dev/null
+chk "a parent turning it on after the extension still wins until morning" "false/agent" "$(state $YNG)"
+run "DELETE FROM schedule_extensions;"
+
 echo
 echo "passed $pass, failed $fail"
 [ "$fail" = 0 ]

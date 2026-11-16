@@ -38,14 +38,24 @@ import path from "node:path";
 import { esc } from "./charts.mjs";
 import { fmt } from "./analytics.mjs";
 import { BADGES, allBadges, boardEnabled, setBoardEnabled } from "./badges.mjs";
+import { checkBank } from "./quiz-rules.mjs";
+import { SUBJECTS } from "./portal-learn.mjs";
 
 const QUIZ_DIR = process.env.QUIZ_DIR || path.join(import.meta.dirname, "..", "portal", "quizzes");
 const MIN_MAX = 480;          // eight hours is already an absurd reward for one job
 const QUIZ_MIN_MAX = 120;
 const NAME_MAX = 60;
 const PROMPT_MAX = 400;         // one question, not an essay
-const CHOICE_MAX = 120;
-const EXPLAIN_MAX = 400;
+// The editor's limits are the database's (schema-quizbanks.sql allows an
+// explanation of 800) and room for the longest choice any shipped bank has
+// (206). At 120 and 400 they were tighter than what an imported or shipped
+// bank holds, and cleanText cuts rather than refuses, so saving one question
+// of an imported bank on this page silently cut its answers short.
+const CHOICE_MAX = 300;
+const EXPLAIN_MAX = 800;
+// Why a bank's school years are what they are. The database refuses longer
+// (schema-quizbanks.sql, quiz_banks_year_note_ck); the longest shipped is 227.
+const YEAR_NOTE_MAX = 600;
 // A question has to have been asked a few times before "they always get this
 // wrong" means anything. Four is low, but a household is not a school and
 // waiting for thirty attempts means the panel is empty for a term.
@@ -98,7 +108,8 @@ export function refreshBanks() {
         per_round: Number(b.questions_per_round || 10),
         pass_mark: Number(b.pass_mark || 8),
         minutes: Number(b.minutes_per_pass || 10),
-        age_min: b.suggested_age_min || null,
+        // Shown raw on this page, so a whole number or nothing, like the shelf's.
+        age_min: Number.isInteger(b.suggested_age_min) && b.suggested_age_min >= 3 && b.suggested_age_min <= 19 ? b.suggested_age_min : null,
         source: "file",
       });
     } catch (e) { console.error(`earn: quiz bank ${f}: ${e.message}`); }
@@ -140,7 +151,11 @@ export function refreshShelf() {
       const m = b.package || {};
       next.push({
         id: String(b.id), title: String(b.title || b.id), emoji: b.emoji || "\u{1F4E6}",
-        questions: b.questions.length, age_min: b.suggested_age_min || null,
+        // A shelf file is a stranger's, uninstalled and unvalidated. Every
+        // string here is escaped where it is shown; the age was the one value
+        // shown raw, so it is a whole number from 3 to 19 or nothing.
+        questions: b.questions.length,
+        age_min: Number.isInteger(b.suggested_age_min) && b.suggested_age_min >= 3 && b.suggested_age_min <= 19 ? b.suggested_age_min : null,
         author: String(m.author || "unattributed"),
         licence: String(m.licence || m.license || "not stated"),
         description: String(m.description || ""),
@@ -204,9 +219,14 @@ export async function earnData(q) {
          FROM time_events WHERE ts > now() - interval '7 days' GROUP BY child_id`),
     // The banks this household wrote for itself. They live in the database on
     // purpose: portal/quizzes is tracked in git.
+    // subject and the years since 2026-10-20; a database without that schema
+    // still lists its banks, just with no place on the Learning home.
+    q(`SELECT id,title,emoji,suggested_age_min,minutes_per_pass,pass_mark,questions_per_round,
+              source_note,active,questions,labelled,subject,year_from,year_to,year_note
+         FROM quiz_bank_summary ORDER BY lower(title)`).catch(() =>
     soft(q, `SELECT id,title,emoji,suggested_age_min,minutes_per_pass,pass_mark,questions_per_round,
                     source_note,active,questions,labelled
-               FROM quiz_bank_summary ORDER BY lower(title)`),
+               FROM quiz_bank_summary ORDER BY lower(title)`)),
     soft(q, `SELECT bank_id,question_id,seq,prompt,choices,answer_index,difficulty,explanation
                FROM quiz_bank_questions ORDER BY bank_id, seq, question_id`),
     // How each bank is actually going. quiz_rounds holds every graded round,
@@ -241,6 +261,8 @@ export async function earnData(q) {
     per_round: Number(b.questions_per_round), pass_mark: Number(b.pass_mark),
     minutes: Number(b.minutes_per_pass), age_min: b.suggested_age_min,
     source_note: b.source_note, active: b.active,
+    subject: b.subject ?? null, year_from: b.year_from ?? null, year_to: b.year_to ?? null,
+    year_note: b.year_note ?? null,
     // A database bank goes live once it can fill one round. See the note at
     // the top of config/db/schema-quizbanks.sql: a file bank still needs four
     // rounds' worth, and that rule is untouched.
@@ -268,7 +290,10 @@ export async function earnData(q) {
 // Writing. Every one of these is reached through a POST that sits behind the
 // same DASH_TOKEN guard as /api/act.
 // ---------------------------------------------------------------------------
-const cleanText = (v, max) => [...String(v ?? "")].filter(c => c.codePointAt(0) >= 32).join("").replace(/\s+/g, " ").trim().slice(0, max);
+// Whitespace first, THEN the other control characters: dropping a tab or a
+// newline before folding spaces glued the words on either side together
+// ("and\ttab" became "andtab"), which an imported bank's text hits at once.
+const cleanText = (v, max) => [...String(v ?? "").replace(/\s+/g, " ")].filter(c => c.codePointAt(0) >= 32).join("").trim().slice(0, max);
 const cleanName = v => cleanText(v, NAME_MAX);
 const cleanEmoji = v => {
   const s = String(v ?? "").trim();
@@ -453,7 +478,23 @@ function readBankMeta(body) {
   const age_min = orNull(body.age_min, 3, 19);
   if (age_min === undefined) return { err: "Suggested age has to be between 3 and 19, or leave it blank." };
   const source_note = cleanText(body.source_note, 300) || null;
-  return { title, emoji: cleanEmoji(body.emoji), per_round, pass_mark, minutes, age_min, source_note };
+  // Where it sits on the Learning home. Blank is "any year", as before; the
+  // database holds the same rules (schema-quizbanks.sql, quiz_banks_years_ck).
+  const subject = body.subject ? String(body.subject) : null;
+  if (subject && !SUBJECTS.some(x => x.id === subject)) return { err: "That subject is not one of the Learning home's shelves." };
+  const year_from = orNull(body.year_from, 1, 13), year_to = orNull(body.year_to, 1, 13);
+  if (year_from === undefined || year_to === undefined) return { err: "School years are 1 to 13, or leave both blank." };
+  if ((year_from === null) !== (year_to === null)) return { err: "Give both school years (from and to), or leave both blank." };
+  if (year_from !== null && year_from > year_to) return { err: `Year ${year_from} to Year ${year_to} runs backwards.` };
+  // Why the years are what they are: the same sentence a bank file carries
+  // (portal/quizzes/FORMAT.md), which an import keeps. Too long is refused,
+  // never cut, as every field of an import is. Left out of the request altogether (an
+  // older page, a script) means "leave it alone", so a save that does not
+  // know about the note cannot wipe the one an import brought in.
+  const noteSent = body.year_note !== undefined && body.year_note !== null;
+  const year_note = noteSent ? cleanKeep(body.year_note) || null : null;
+  if (year_note && [...year_note].length > YEAR_NOTE_MAX) return { err: `The note on the years is ${[...year_note].length} characters; ${YEAR_NOTE_MAX} is the most. A sentence or two is plenty.` };
+  return { title, emoji: cleanEmoji(body.emoji), per_round, pass_mark, minutes, age_min, source_note, subject, year_from, year_to, year_note, noteSent };
 }
 
 export async function bankApi(q, body, res) {
@@ -471,9 +512,9 @@ export async function bankApi(q, body, res) {
     let id = base, n = 2;
     while (taken.has(id)) id = `${base.slice(0, 36)}-${n++}`;
     await q(`INSERT INTO quiz_banks(id,title,emoji,suggested_age_min,minutes_per_pass,pass_mark,
-                                    questions_per_round,source_note,active,created_by)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,'dashboard')`,
-      [id, m.title, m.emoji, m.age_min, m.minutes, m.pass_mark, m.per_round, m.source_note]);
+                                    questions_per_round,source_note,active,created_by,subject,year_from,year_to,year_note)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,'dashboard',$9,$10,$11,$12)`,
+      [id, m.title, m.emoji, m.age_min, m.minutes, m.pass_mark, m.per_round, m.source_note, m.subject, m.year_from, m.year_to, m.year_note]);
     return okJson(res, `"${m.title}" started. Add ${m.per_round} questions and it goes live to the kids.`);
   }
 
@@ -485,9 +526,12 @@ export async function bankApi(q, body, res) {
     const m = readBankMeta(body);
     if (m.err) return bad(res, m.err);
     await q(`UPDATE quiz_banks SET title=$2, emoji=$3, suggested_age_min=$4, minutes_per_pass=$5,
-                    pass_mark=$6, questions_per_round=$7, source_note=$8, active=$9, updated_ts=now()
+                    pass_mark=$6, questions_per_round=$7, source_note=$8, active=$9,
+                    subject=$10, year_from=$11, year_to=$12,
+                    year_note=CASE WHEN $14 THEN $13 ELSE year_note END, updated_ts=now()
               WHERE id=$1`,
-      [bankId, m.title, m.emoji, m.age_min, m.minutes, m.pass_mark, m.per_round, m.source_note, body.active !== false]);
+      [bankId, m.title, m.emoji, m.age_min, m.minutes, m.pass_mark, m.per_round, m.source_note, body.active !== false,
+       m.subject, m.year_from, m.year_to, m.year_note, m.noteSent]);
     const short = Number(bank.questions) < m.per_round;
     return okJson(res, body.active === false ? `"${m.title}" is off the kids' list while you work on it.`
       : short ? `Saved. ${m.per_round - Number(bank.questions)} more question${m.per_round - Number(bank.questions) === 1 ? "" : "s"} and it goes live.`
@@ -550,6 +594,114 @@ export async function bankApi(q, body, res) {
     return okJson(res, rows.length ? "Question removed." : "Already gone.");
   }
   return bad(res, "bad action");
+}
+
+// ---------------------------------------------------------------------------
+// /api/bank-import: a whole bank, written as JSON, into the database in one go.
+//
+// Until 2026-10-18 a bank written as a file could only go in through
+// `genkan-quiz install` at a terminal, or be typed in a question at a time.
+// This takes the file a parent has (one their own AI agent wrote, say) and
+// writes it as a DATABASE bank, the same as one typed in on this page, so:
+//
+//   * the rules are the file validator's own (quiz-rules.mjs), every one of
+//     them, then the database's length limits. Too long is REFUSED, never cut:
+//     a cut choice or explanation can change what it teaches.
+//   * every word is text. It is stored as written (control characters dropped,
+//     runs of space folded) through parameters, never in SQL, and every page
+//     that shows a bank escapes it, which test/portal-test.sh section 6 and
+//     test/bank-import-test.sh prove with a bank full of markup.
+//   * it lands as a DRAFT, off the kids' list, because nobody in the house has
+//     checked its answers yet. The parent takes a round, then switches it on.
+//   * it never takes over an id a file bank or a package already has: it is
+//     saved under a free one, and the reply says which.
+//   * a community PACKAGE (a bank with a "package" manifest: author, licence)
+//     is refused. Installing a stranger's package is a terminal act by design
+//     (schema-packages.sql), and an import box must not be a way round that.
+//
+// One INSERT statement writes the bank and every question, so a bank that
+// fails half way does not exist at all.
+const IMPORT_LIMITS = { title: NAME_MAX, prompt: PROMPT_MAX, choice: CHOICE_MAX, explanation: EXPLAIN_MAX, year_note: YEAR_NOTE_MAX };
+const cleanKeep = v => [...String(v ?? "").replace(/\s+/g, " ")].filter(c => c.codePointAt(0) >= 32).join("").replace(/ {2,}/g, " ").trim();
+
+export async function bankImportApi(q, body, res) {
+  let bank = body.bank;
+  if (typeof bank === "string") {
+    try { bank = JSON.parse(bank); }
+    catch (e) { return bad(res, `That is not JSON a bank can be read from (${String(e.message).slice(0, 80)}).`); }
+  }
+  if (!bank || typeof bank !== "object" || Array.isArray(bank)) return bad(res, "Paste or choose one bank: a JSON object with a title and its questions.");
+  if (bank.package) return bad(res, "That file is a community package, with an author and a licence. Packages are installed at a terminal: genkan-pack install <file>.");
+
+  const { errors } = checkBank(bank);
+  if (errors.length) {
+    return bad(res, `The bank did not pass the checks every bank has to pass (portal/quizzes/FORMAT.md): ${
+      errors.slice(0, 6).join("; ")}${errors.length > 6 ? `; and ${errors.length - 6} more` : ""}.`);
+  }
+
+  // The database's own limits, checked on the cleaned text so what is counted
+  // is what would be stored.
+  const title = cleanKeep(bank.title);
+  if (title.length > IMPORT_LIMITS.title) return bad(res, `The title is ${title.length} characters; ${IMPORT_LIMITS.title} is the most a card can show.`);
+  // This one used to be cut at 600 without a word, the one field of an import
+  // that was.
+  const yearNote = bank.year_note == null ? null : cleanKeep(bank.year_note) || null;
+  if (yearNote && [...yearNote].length > IMPORT_LIMITS.year_note) return bad(res, `"year_note" is ${[...yearNote].length} characters, and ${IMPORT_LIMITS.year_note} is the most.`);
+  const nums = [["minutes_per_pass", 1, QUIZ_MIN_MAX], ["questions_per_round", 3, 50], ["pass_mark", 1, 50], ["suggested_age_min", 3, 19]];
+  for (const [k, lo, hi] of nums) {
+    if (bank[k] < lo || bank[k] > hi) return bad(res, `"${k}" is ${bank[k]}; on the dashboard it has to be between ${lo} and ${hi}.`);
+  }
+  const fileIds = new Set(banks.map(b => b.id));
+  const ownQid = bank.questions.every(x => /^[A-Za-z0-9_-]{1,40}$/.test(x.id));
+  const rows = [];
+  for (const [i, x] of bank.questions.entries()) {
+    const label = ownQid ? x.id : `question ${i + 1}`;
+    const prompt = cleanKeep(x.prompt);
+    const choices = x.choices.map(cleanKeep);
+    const explanation = cleanKeep(x.explanation) || null;
+    if (prompt.length > IMPORT_LIMITS.prompt) return bad(res, `${label}: the question is ${prompt.length} characters, and ${IMPORT_LIMITS.prompt} is the most.`);
+    const long = choices.find(c => c.length > IMPORT_LIMITS.choice);
+    if (long) return bad(res, `${label}: a choice is ${long.length} characters, and ${IMPORT_LIMITS.choice} is the most.`);
+    if (choices.some(c => !c) || new Set(choices).size !== 4) return bad(res, `${label}: once spaces are tidied, two of its choices are the same or one is empty.`);
+    if (explanation && explanation.length > IMPORT_LIMITS.explanation) return bad(res, `${label}: the explanation is ${explanation.length} characters, and ${IMPORT_LIMITS.explanation} is the most.`);
+    rows.push({ question_id: x.id, seq: i + 1, prompt, choices, answer_index: x.answer_index,
+                difficulty: "difficulty" in x ? x.difficulty : null, explanation });
+  }
+
+  // A free id: the bank's own if it is a good slug nobody has, else the next free one.
+  const taken = new Set(fileIds);
+  for (const r of await q("SELECT id FROM quiz_banks")) taken.add(r.id);
+  const wanted = /^[a-z0-9-]{1,48}$/.test(bank.id) ? bank.id : (slugify(title) || "quiz");
+  let id = wanted, n = 2;
+  while (taken.has(id)) id = `${wanted.slice(0, 40)}-${n++}`;
+  if (!ownQid) {
+    const pre = qidPrefix(id);
+    rows.forEach((r, i) => { r.question_id = `${pre}-${String(i + 1).padStart(3, "0")}`; });
+  }
+  const nextQid = 1 + Math.max(0, ...rows.map(r => Number((r.question_id.match(/([0-9]+)$/) || [0, 0])[1])));
+  const sourceNote = cleanText(bank.source_note || "", 300) ||
+    `Imported from a JSON bank on ${new Date().toISOString().slice(0, 10)}. Check its answers before switching it on.`;
+  const active = body.active === true;
+
+  await q(`WITH b AS (
+             INSERT INTO quiz_banks(id,title,emoji,suggested_age_min,minutes_per_pass,pass_mark,
+                                    questions_per_round,source_note,active,next_qid,created_by,
+                                    subject,year_from,year_to,year_note)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'import',$12,$13,$14,$15) RETURNING id)
+           INSERT INTO quiz_bank_questions(bank_id,question_id,seq,prompt,choices,answer_index,difficulty,explanation)
+           SELECT b.id, x.question_id, x.seq, x.prompt, x.choices, x.answer_index, x.difficulty, x.explanation
+             FROM b, jsonb_to_recordset($11::jsonb) AS x(question_id text, seq int, prompt text, choices jsonb,
+                                                          answer_index int, difficulty int, explanation text)`,
+    [id, title, cleanEmoji(bank.emoji), bank.suggested_age_min, bank.minutes_per_pass, bank.pass_mark,
+     bank.questions_per_round, sourceNote, active, nextQid, JSON.stringify(rows),
+     // checkBank has already held these to the subject list and Year 1 to 13.
+     bank.subject ?? null, bank.year_from ?? null, bank.year_to ?? null,
+     yearNote]);
+
+  const notes = [];
+  if (id !== bank.id) notes.push(`It is saved as "${id}", because "${String(bank.id).slice(0, 48)}" was taken or not a usable id.`);
+  return okJson(res, `"${title}" imported${active ? "" : " as a draft, off the kids' list"}: ${rows.length} questions. ${
+    active ? "" : "Take a round yourself, check the answers, then switch it on below. "}${notes.join(" ")}`.trim());
 }
 
 // ---------------------------------------------------------------------------
@@ -767,13 +919,26 @@ function fill(emoji,name,min){document.getElementById('new_emoji').value=emoji;
   document.getElementById('new_name').focus();}
 /* ---- the bank editor ------------------------------------------------- */
 function bankVals(id){return {bank_id:id,title:v('bt_'+id),emoji:v('be_'+id),age_min:v('ba_'+id),
+  subject:v('b_'+id+'_sj'),year_from:v('b_'+id+'_yf'),year_to:v('b_'+id+'_yt'),year_note:v('b_'+id+'_yn'),
   minutes:v('bm_'+id),pass_mark:v('bp_'+id),per_round:v('br_'+id),source_note:v('bs_'+id),active:ck('bx_'+id)};}
 function bankSave(id){var o=bankVals(id);o.action='update';ePost('/api/bank',o);}
 function bankDel(id,t){if(!confirm('Remove "'+t+'"? Anything they already earned from it stays.'))return;
   ePost('/api/bank',{action:'delete',bank_id:id});}
 function bankAdd(){ePost('/api/bank',{action:'create',title:v('nb_title'),emoji:v('nb_emoji'),
   age_min:v('nb_age'),minutes:v('nb_min'),pass_mark:v('nb_pass'),per_round:v('nb_round'),
+  subject:v('nb_sj'),year_from:v('nb_yf'),year_to:v('nb_yt'),year_note:v('nb_yn'),
   source_note:v('nb_note')});}
+/* A whole bank from a file or pasted. The file is read here, in the page, and
+   sent as text: nothing is uploaded anywhere but this dashboard. */
+function bankImport(){
+  var f=document.getElementById('nb_file'),t=v('nb_json').trim();
+  function send(text){ePost('/api/bank-import',{bank:text});}
+  if(f&&f.files&&f.files[0]){
+    if(f.files[0].size>512*1024){say('That file is over half a megabyte, which is far bigger than any quiz bank.');return;}
+    var r=new FileReader();r.onload=function(){send(String(r.result||''));};
+    r.onerror=function(){say('Could not read that file.');};r.readAsText(f.files[0]);return;}
+  if(!t){say('Choose a JSON file, or paste a bank into the box, first.');return;}
+  send(t);}
 function qvals(bank,qid){
   var pre='_'+bank+'_'+qid,ch=[],i;
   for(i=0;i<4;i++)ch.push(v('qc'+pre+'_'+i));
@@ -1006,6 +1171,16 @@ export function earnPage(d) {
       </div></div>`;
   };
 
+  // Where the bank sits on the Learning home: a subject shelf and a band of
+  // school years. Blank is "any year".
+  const placeFields = (pre, b = {}) => `
+    <label>Subject <select id="${pre}sj" aria-label="Subject shelf on the Learning home"><option value="">any</option>${
+      SUBJECTS.map(x => `<option value="${x.id}"${b.subject === x.id ? " selected" : ""}>${esc(x.title)}</option>`).join("")}</select></label>
+    <label>Years <input type="number" class="num" id="${pre}yf" value="${b.year_from ?? ""}" min="1" max="13" placeholder="any" aria-label="From school year">
+      to <input type="number" class="num" id="${pre}yt" value="${b.year_to ?? ""}" min="1" max="13" placeholder="any" aria-label="To school year"></label>
+    <input type="text" class="wide" id="${pre}yn" value="${esc(b.year_note || "")}" maxlength="${YEAR_NOTE_MAX}"
+      placeholder="Why these years, e.g. the times tables are Level 2, Years 3 and 4 (optional)" aria-label="Why these school years">`;
+
   const metaEditor = b => `<div class="jform">
     <input type="text" class="emo" id="be_${esc(b.id)}" value="${esc(b.emoji || "")}" maxlength="2" aria-label="Emoji">
     <input type="text" id="bt_${esc(b.id)}" value="${esc(b.title)}" maxlength="${NAME_MAX}" aria-label="Title of the bank">
@@ -1013,6 +1188,7 @@ export function earnPage(d) {
     <label>Min a pass <input type="number" class="num" id="bm_${esc(b.id)}" value="${b.minutes}" min="1" max="${QUIZ_MIN_MAX}" aria-label="Minutes a pass"></label>
     <label>Pass mark <input type="number" class="num" id="bp_${esc(b.id)}" value="${b.pass_mark}" min="1" max="50" aria-label="Pass mark"></label>
     <label>Per round <input type="number" class="num" id="br_${esc(b.id)}" value="${b.per_round}" min="3" max="50" aria-label="Questions per round"></label>
+    ${placeFields(`b_${esc(b.id)}_`, b)}
     <label><input type="checkbox" id="bx_${esc(b.id)}"${b.active ? " checked" : ""}> On the shelf</label>
     <input type="text" class="wide" id="bs_${esc(b.id)}" value="${esc(b.source_note || "")}" maxlength="300"
       placeholder="Where the facts came from, and when you checked them" aria-label="Source note">
@@ -1066,10 +1242,23 @@ export function earnPage(d) {
       <label>Min a pass <input type="number" class="num" id="nb_min" value="10" min="1" max="${QUIZ_MIN_MAX}" aria-label="Minutes a pass"></label>
       <label>Pass mark <input type="number" class="num" id="nb_pass" value="8" min="1" max="50" aria-label="Pass mark"></label>
       <label>Per round <input type="number" class="num" id="nb_round" value="10" min="3" max="50" aria-label="Questions per round"></label>
+      ${placeFields("nb_")}
       <button class="btn primary" onclick="bankAdd()">Start the bank</button>
     </div>
     <div class="jform">
       <input type="text" class="wide" id="nb_note" maxlength="300" placeholder="Where the facts came from, and when you checked them (optional)" aria-label="Source note">
+    </div>
+    <h2 style="margin-top:18px">Or import a whole bank</h2>
+    <p class="sub">A bank already written as JSON (portal/quizzes/FORMAT.md), by you or by your own AI agent.
+      It is checked by the same rules as every bank, saved in the database like one you typed, and arrives
+      as a draft, off the kids' list, until you have taken a round and switched it on. A community package,
+      with an author and a licence, is installed at a terminal instead: <code>genkan-pack install</code>.</p>
+    <div class="jform">
+      <label>JSON file <input type="file" id="nb_file" accept=".json,application/json" aria-label="A quiz bank as a JSON file"></label>
+      <button class="btn primary" onclick="bankImport()">Import as a draft</button>
+    </div>
+    <div class="jform">
+      <textarea id="nb_json" class="wide" rows="4" placeholder="...or paste the JSON here" aria-label="A quiz bank as JSON text"></textarea>
     </div>
     <p class="hint">${quizOnCount} of ${kids.length * d.banks.length} bank and child pairs are switched on.
       ${mineCount ? `${mineCount} bank${mineCount === 1 ? " is" : "s are"} yours; the rest shipped with Genkan.` : ""}

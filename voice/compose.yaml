@@ -26,7 +26,7 @@ services:
   # Wake word. Listens continuously, emits a Wyoming detection event and
   # nothing else. This is the only service that touches the mic.
   wakeword:
-    image: rhasspy/wyoming-openwakeword:1.10.0
+    image: rhasspy/wyoming-openwakeword:2.1.0
     container_name: genkan-voice-wake
     cap_drop: [ALL]
     # The mic. Comment this out when audio arrives from a Pi satellite over
@@ -37,10 +37,14 @@ services:
       - "${AUDIO_GID:-29}"   # host 'audio' group; getent group audio | cut -d: -f3
     volumes:
       - wake-models:/data
+    # 2.x loads a wake word when a client first asks for it by name, so there
+    # is no --preload-model any more (removed in 2.0.0). hey_claudia.tflite
+    # goes in the wake-models volume; until it is trained, this serves only
+    # the built-in wake words, and the voice agent hears nothing for "Hey
+    # Claudia". voice/README.md says how the model is made.
     command: >
       --uri tcp://0.0.0.0:10400
       --custom-model-dir /data
-      --preload-model hey_claudia
       --threshold 0.6
     networks: [voice]
     restart: unless-stopped
@@ -49,7 +53,7 @@ services:
   # small.en only if the box has cores to spare, and never a GPU: this
   # machine's day job is the firewall.
   whisper:
-    image: rhasspy/wyoming-whisper-cpp:2.5.0
+    image: rhasspy/wyoming-whisper-cpp:1.1.0
     container_name: genkan-voice-stt
     cap_drop: [ALL]
     volumes:
@@ -65,7 +69,7 @@ services:
   # Text to speech. Speaks the confirmation back so the family knows whether
   # anything happened. Piper is small and fast enough to be instant.
   piper:
-    image: rhasspy/wyoming-piper:1.6.2
+    image: rhasspy/wyoming-piper:2.5.2
     container_name: genkan-voice-tts
     cap_drop: [ALL]
     volumes:

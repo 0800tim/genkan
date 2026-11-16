@@ -1,16 +1,26 @@
 #!/usr/bin/env bash
 # Runs every minute (systemd timer). For each child currently ALLOWED online
-# with a device genuinely on the wire in the last ~3 min (kernel REACHABLE,
-# not a lease), spend 1 minute. kidnet flips them
+# with a device that actually moved traffic this minute (the any_dev counter,
+# over GENERAL_ACTIVE_BYTES), spend 1 minute. kidnet flips them
 # to the captive portal at 0. Bonus/earn adds minutes back and reopens.
 set -euo pipefail
 KN="$(command -v kidnet || echo "$(dirname "$0")/kidnet")"
+GW="${GW_CONTAINER:-genkan-gw}"
+# nft access: container by default; NFT_NS=<netns> for tests, NFT_DIRECT=1 for host.
+nftx(){ if [ -n "${NFT_NS:-}" ]; then sudo ip netns exec "$NFT_NS" nft "$@"
+        elif [ "${NFT_DIRECT:-0}" = 1 ]; then nft "$@"
+        else docker exec -i "$GW" nft "$@"; fi; }
+# Bytes in one minute, both directions, that count as using the internet.
+# Measured on 2026-09-24: an idle iPad, phone or laptop moves a few hundred
+# bytes to about 100 KB a minute in the background. A child watching,
+# playing or browsing moves megabytes.
+: "${GENERAL_ACTIVE_BYTES:=512000}"
 # Connects as kids_agent, a role with no superuser, no DDL and no
 # COPY ... TO PROGRAM. See config/db/grants.sql for what it may touch and why.
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 # Active kids = have a device seen recently, not already internet-blocked,
 # and a real daily budget (teen 999 = effectively unlimited, skip).
 #
@@ -22,15 +32,7 @@ BASE="
   JOIN devices d ON d.child_id=c.id
   JOIN time_ledger l ON l.child_id=c.id AND l.day=CURRENT_DATE
   WHERE c.kind='child' AND c.active
-    -- A minute of budget means the device was actually on the wire:
-    -- active_at (kernel REACHABLE, written by genkan-devicescan) within the
-    -- last 3 minutes. Falls back per device for a box whose devicescan has
-    -- not written the newer columns yet: presence, then the old lease-based
-    -- last_seen, which is what burned a child's whole budget on 2026-09-02
-    -- while their phone sat in a schoolbag holding a day-old lease.
-    AND CASE WHEN d.active_at  IS NOT NULL THEN d.active_at  > now() - interval '3 minutes'
-             WHEN d.present_at IS NOT NULL THEN d.present_at > now() - interval '3 minutes'
-             ELSE d.last_seen > now() - interval '2 minutes' END
+    ACTIVE_CLAUSE
     AND d.reserved_ip IS NOT NULL      -- only meter what we can enforce on
     AND d.category = 'personal'        -- never meter smart home or infrastructure
     AND l.budget_min < 999
@@ -46,6 +48,36 @@ BASE="
 # than the one this clause fixes.
 SLOW="
     AND NOT EXISTS (SELECT 1 FROM slow_lane_children s WHERE s.child_id=c.id AND s.category='internet')"
+# OPEN THE DAY BEFORE READING IT, or the budget never actually resets.
+#
+# time_remaining LEFT JOINs time_ledger, so a child with no row for today reads
+# as remaining_min 0, not as "unmetered". Until now nothing opened that row on
+# its own: ensure_day is called by bonus, grant, earn, penalty and spend, and
+# spend is only reached through BASE below, which INNER JOINs the very row that
+# does not exist and skips blocked children anyway. So a child cut at zero on
+# Sunday had no row on Monday, read as 0 again, failed the lift's
+# remaining_min > 0 test, and stayed cut. Every day. Forever.
+#
+# Observed on 2026-09-09: one child spent their last minute on Sunday the 6th
+# (225 of 225) and was still cut on Wednesday afternoon, three days later, with
+# a 90 minute school-day budget showing on the dashboard the whole time. Another
+# had been cut since the 3rd, six days, for the same reason. The only ways out
+# were a parent typing a command or the child passing a quiz, which is exactly
+# what the 2026-09-03 new-day lift was written to stop being necessary.
+#
+# One statement, ON CONFLICT DO NOTHING, same shape and same weekend rule as
+# genkan's ensure_day and the portal's. Scoped to the children BASE would
+# meter, so this opens no row the meter would not have opened itself.
+psqll "
+  INSERT INTO time_ledger(child_id, day, budget_min)
+  SELECT c.id, CURRENT_DATE,
+         COALESCE(CASE WHEN EXTRACT(ISODOW FROM CURRENT_DATE) IN (6,7)
+                       THEN p.daily_budget_weekend_min
+                       ELSE p.daily_budget_school_min END, 999)
+    FROM children c JOIN policies p ON p.tier = c.policy_tier
+   WHERE c.kind = 'child' AND c.active
+  ON CONFLICT DO NOTHING" >/dev/null
+
 # The other half of the ledger's day: at midnight the budget resets, and
 # until 2026-09-03 nothing lifted the block, so a child cut at 23:53 was
 # still cut at breakfast with a full budget showing (only earning lifted
@@ -63,6 +95,63 @@ psqll "
   INSERT INTO block_events(target_type, target_ref, action, source, actor)
   SELECT 'child', c.name||':internet', 'on', 'meter', 'the meter (time again)'
     FROM lifted l JOIN children c ON c.id=l.child_id" >/dev/null 2>&1 || true
+# WHICH DEVICES WERE USED THIS MINUTE. Read the any_dev counter and reset it,
+# so each read is this minute's bytes. Only a device over GENERAL_ACTIVE_BYTES
+# is charged. Before 2026-09-24 the test was "answered on the wire in the last
+# three minutes" (kernel REACHABLE), and a device on the wifi answers all day:
+# a child's iPad sat idle from 08:30 and was charged 180 minutes by 11:31, while
+# the category counters saw 32 minutes of play and no video at all.
+#
+# The set and its two counting rules ship in kids.nft. Added here only when
+# genuinely absent, so a gateway started before this change picks them up on
+# the next tick. The chain is read into a variable before matching: piped into
+# grep -q under pipefail, a match reads as a failure (SIGPIPE) and the rule
+# gets added again every minute. genkan-catmeter did exactly that, 16,359 times.
+counter_ok=0
+if nftx list set inet kids any_dev >/dev/null 2>&1 \
+   || printf 'table inet kids {\n  set any_dev { type ipv4_addr; flags dynamic; counter; }\n}\n' | nftx -f - 2>/dev/null; then
+  chain=$(nftx list chain inet kids metering 2>/dev/null || true)
+  if [[ "$chain" != *'update @any_dev { ip saddr }'* ]]; then
+    nftx add rule inet kids metering iifname "${KIDS_IFACE:-kids0}" ip daddr != @download_ips \
+         update @any_dev "{" ip saddr "}" 2>/dev/null || true
+  fi
+  if [[ "$chain" != *'update @any_dev { ip daddr }'* ]]; then
+    nftx add rule inet kids metering oifname "${KIDS_IFACE:-kids0}" ip saddr != @download_ips \
+         update @any_dev "{" ip daddr "}" 2>/dev/null || true
+  fi
+  if json=$(nftx -j list set inet kids any_dev 2>/dev/null); then
+    counter_ok=1
+    nftx flush set inet kids any_dev 2>/dev/null || true
+  fi
+fi
+if [ "$counter_ok" = 1 ]; then
+  used_ips=$(echo "$json" | THRESH="$GENERAL_ACTIVE_BYTES" python3 -c "
+import sys,json,os,re
+t=int(os.environ['THRESH'])
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+for blk in d.get('nftables',[]):
+    s=blk.get('set')
+    if not s or s.get('name')!='any_dev': continue
+    for e in s.get('elem',[]) or []:
+        el=e.get('elem') if isinstance(e,dict) and 'elem' in e else e
+        if not isinstance(el,dict): continue
+        ip=el.get('val'); b=(el.get('counter') or {}).get('bytes',0)
+        # Only a well-formed IPv4 goes on: it is about to be SQL.
+        if isinstance(ip,str) and re.fullmatch(r'(\d{1,3}\.){3}\d{1,3}',ip) and b>=t:
+            print(\"'\"+ip+\"'\")
+" | paste -sd, || true)
+  # Nobody over the line means nobody is charged, and 'IN (NULL)' matches nothing.
+  ACTIVE="AND host(d.reserved_ip) IN (${used_ips:-NULL})"
+else
+  # No counter (firewall not loaded, container restarting). Say so, and fall
+  # back to the old presence rule rather than stop metering the house.
+  echo "genkan-meter: the any_dev traffic counter is unreadable, charging on presence this minute" >&2
+  ACTIVE="AND CASE WHEN d.active_at  IS NOT NULL THEN d.active_at  > now() - interval '3 minutes'
+             WHEN d.present_at IS NOT NULL THEN d.present_at > now() - interval '3 minutes'
+             ELSE d.last_seen > now() - interval '2 minutes' END"
+fi
+BASE="${BASE/ACTIVE_CLAUSE/$ACTIVE}"
 kids=$(psqll "$BASE$SLOW" 2>/dev/null) || kids=$(psqll "$BASE")
 for kid in $kids; do
   bash "$KN" spend "$kid" 1 >/dev/null || true

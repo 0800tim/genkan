@@ -1,0 +1,65 @@
+# The camera hub's stream server: go2rtc, which pulls RTSP from the cameras a
+# parent named for the hub and serves it to the dashboard (dashboard/cameras.mjs).
+# Started and stopped by bin/genkan-cameras, never by deploy.sh: a household
+# without cameras never runs it. docs/CAMERAS.md has the whole story.
+#
+# network_mode host, on purpose. The gateway lets exactly one address open
+# RTSP and ONVIF to a camera: this host's own end of its uplink (DECISIONS.md,
+# "A camera hub on the host"). A container on a bridge of its own would come
+# from somewhere else and be refused, rightly.
+#
+# What keeps that from being an opening: go2rtc's config (written by
+# genkan-cameras, mode 0600, never in git) turns off every listener except the
+# API, binds the API to 127.0.0.1, and puts a password on it. No RTSP server,
+# no WebRTC, no SRTP. go2rtc records nothing and mounts nowhere it could write
+# video; recording on motion, when a parent switches it on, is the dashboard's
+# (dashboard/recorder.mjs), reading go2rtc's stream like any viewer.
+# Named, so `up --remove-orphans` can only ever touch Genkan's own containers:
+# left to default, the project is "cameras", which any other folder of that
+# name on this shared box would also be.
+name: genkan-cameras
+services:
+  go2rtc:
+    # 1.9.12 or later: before it, go2rtc answered requests from localhost
+    # with no password at all, whatever the config said (checked 2026-11-17
+    # against 1.9.9 and 1.9.10), and this box runs other people's projects.
+    image: alexxit/go2rtc:1.9.12
+    container_name: genkan-cameras
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    volumes:
+      - ${GENKAN_CAMERAS_CONFIG:-/var/lib/genkan/cameras/go2rtc.yaml}:/config/go2rtc.yaml:ro
+    # A failing camera makes go2rtc log the source it was trying, and the
+    # source carries the camera's login. Kept short and local, and
+    # `genkan-cameras logs` masks it; nothing ships these anywhere.
+    logging:
+      driver: local
+      options: { max-size: 1m, max-file: "2" }
+
+  # The bark listener (barkwatch/barkwatch.py). Only with --profile bark, which
+  # genkan-cameras adds when a camera has bark alerts switched on. Host network
+  # for go2rtc's API on 127.0.0.1 and the database on 127.0.0.1. It is given
+  # two secrets and no others: go2rtc's password and the dashboard's database
+  # login (kids_app, which may add an alert and read the camera list).
+  barkwatch:
+    profiles: [bark]
+    build: ./barkwatch
+    image: genkan-barkwatch:local
+    container_name: genkan-barkwatch
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 384m
+    # The box's own clock zone, read only: the slim image has none, and "since
+    # about 01:10" for barking at 14:10 is wrong where a parent reads it.
+    volumes: ["/etc/localtime:/etc/localtime:ro"]
+    environment:
+      - GENKAN_GO2RTC_PASS
+      - KIDS_DB_URL
+    logging:
+      driver: local
+      options: { max-size: 1m, max-file: "2" }

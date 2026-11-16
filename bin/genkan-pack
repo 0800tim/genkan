@@ -43,7 +43,7 @@ PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
 
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAF$'\t' -c "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAF$'\t' -c "$1" </dev/null; }
 psqlf(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tA -v ON_ERROR_STOP=1; }
 ck_id(){ [[ "$1" =~ ^[a-z0-9-]{1,48}$ ]] || { echo "genkan-pack: bad package id '$1' (lowercase, digits and hyphens)" >&2; exit 1; }; }
 need(){ command -v "$1" >/dev/null || { echo "genkan-pack: needs $1" >&2; exit 1; }; }
@@ -191,11 +191,22 @@ import json, sys, os
 try: b = json.load(open(sys.argv[1], encoding="utf-8"))
 except Exception: print("\t".join([os.path.basename(sys.argv[1]), "UNREADABLE", ""])); raise SystemExit(0)
 m = b.get("package") or {}
-print("\t".join([str(b.get("id", "?")), str(b.get("title", "?"))[:30], str(m.get("author", "unattributed"))[:20]]))
+# Printed to a parent's terminal, so no control characters (an escape
+# sequence in a stranger's title can rewrite what the terminal shows) and no
+# tabs or newlines, which would also break the read below.
+clean = lambda v, n: "".join(c if c.isprintable() else "?" for c in str(v))[:n]
+print("\t".join([clean(b.get("id", "?"), 60), clean(b.get("title", "?"), 30), clean(m.get("author", "unattributed"), 20)]))
 PY
       )
+      # The id is a stranger's text until it passes ck_id's pattern, and it
+      # goes into SQL. Until 2026-10-21 it went in unchecked, so a shelf file
+      # whose id carried a quote and a statement ran that statement as
+      # kids_agent the moment a parent typed `genkan-pack list`.
+      # test/pack-cli-test.sh plants exactly that.
       state="not installed"
-      if have_table && [ -n "$(psqll "SELECT 1 FROM quiz_packages WHERE bank_id='$id'" 2>/dev/null | head -1)" ]; then
+      if [[ ! "$id" =~ ^[a-z0-9-]{1,48}$ ]]; then
+        state="not a valid package id: install would refuse it"
+      elif have_table && [ -n "$(psqll "SELECT 1 FROM quiz_packages WHERE bank_id='$id'" 2>/dev/null | head -1)" ]; then
         state="installed"
       fi
       printf '  %-26s%-32s%-22s%s\n' "$id" "$title" "$author" "$state"

@@ -1,7 +1,7 @@
 # Learning: the other half of Genkan
 
 **Status: a vision and a design, with one built half.** Learn-to-earn exists
-and is in daily use. The Learning home is being built as this page is written.
+and is in daily use, and so does the Learning home (`/learn`, section 2).
 Everything else here (study notes from schools, AI tutors, anything social) is
 not built, and every section says so in its first line. The table near the end
 is the one place to check what is real.
@@ -66,10 +66,13 @@ page exists.
 
 ## 2. The Learning home
 
-**Status: in progress.** Being built as this page is written, by another
-agent, on another branch. What it looks like when it lands is the code's to
-say, not this page's. This section describes the intent so a reviewer can
-check the result against it.
+**Status: built**, as `/learn` in the portal (dashboard/portal-learn.mjs): the
+shelf laid out by school year and subject, what the child has done in each
+bank, one "next up", and a practice round of missed questions that earns
+nothing. The child's year comes from a "Year N" note on the Family page or from
+their age; there is no year or country setting. This section was written as
+the intent before it was built, and is kept so the result can be checked
+against it.
 
 Today a child meets the quizzes as a shelf of cards sorted roughly by age. A
 ten year old sees a te reo bank next to NCEA chemistry next to world flags. It
@@ -462,13 +465,24 @@ open. Section 6 says what that rewrite would have to promise.
 
 ### The AI child summary
 
-**Status: being built, by another agent, on another branch.** A parent asks
+**Status: built, off by default** (`bin/genkan-kid-summary`,
+dashboard/kid-summary.mjs; it runs only for a child whose card a parent has
+switched on, with a key set and `kids-summary.timer` enabled by hand). A parent asks
 for a plain-language summary of how one child is going: what they have been
 passing, avoiding and getting wrong, written by a model from the household's
 own quiz records. It is the parent's tool, not the child's, and the charter
 wording proposed in section 6 covers it and the tutor together, because the
 promise is the same: the parent turns it on, the parent sees what leaves, one
-model the parent chose, and no raw logs. The DNS log is never part of it.
+model the parent chose, and no raw logs. **As built, it does use the DNS
+log, in summary**: the brief (dashboard/kid-insights.mjs, `aiBrief`) carries
+lookup and blocked-lookup counts by kind, late-night lookups, and the top three
+domain names in each kind for the week (ads left out), which can include the
+"risky" kind (VPN, Tor, adult, gambling, drugs, weapons) and anything filed as
+"other". PRIVACY-CHARTER.md (P1's exception) says so in full, and the child's
+page shows the parent the exact JSON before anything is sent. Whether domains
+on the watch list should be left out of it, as the quiz briefing
+(`genkan-quiz-suggest`) now leaves them out, is an open question
+(research/docs-reconcile-2026-10.md).
 
 ## 5. Social: later, opt-in, and why not yet
 
@@ -624,13 +638,13 @@ how does the commitment still hold" would have to be.
 | Learn-to-earn: quizzes graded on the box, credited instantly | built |
 | Over 40 banks, every question with a difficulty and an explanation | built |
 | Read up: a study page per bank, no cooldown, no cap | built |
-| The reading list, reachable through a total cut | built, around 40 sites |
+| The reading list, reachable through a total cut | built, about 50 sites |
 | Badges, and the house board that is not a leaderboard | built, board off by default |
-| Parent-written banks in the dashboard | built, one question at a time |
+| Parent-written banks in the dashboard | built, a question at a time or imported whole as JSON, filed by subject and school years |
 | Community quiz packages, validated as hostile input | built, `bin/genkan-pack` |
 | A per-child tutor as a runbook for the parent's own agent | built as a runbook, `docs/runbooks/ai-tutor.md`; nothing a child can open |
-| The Learning home: one page per child, by year and subject | **in progress** on another branch as this page is written |
-| A parent setting a child's year and country | in progress, with the Learning home |
+| The Learning home: one page per child, by year and subject | built, `/learn` in the portal: the shelf by year and subject, what is done, one "next up", practice rounds of what was missed |
+| A parent setting a child's year and country | partly: the year comes from a "Year N" note on the Family page, or from the age, and the page says which; there is no year field and no country setting (other countries' banks sit in their own fold) |
 | School notes as a package kind | not built; no `notes` kind, no validator for it |
 | A school running its own registry | not built; the registry itself is not built (`docs/COMMUNITY.md`) |
 | Any school approached, any newsletter sent | no |
@@ -640,7 +654,7 @@ how does the commitment still hold" would have to be.
 | Age-band system prompts as files in the repo | not written |
 | Tutor sessions stored on the box, readable by the parent | not built; no table exists |
 | "Show me first" mode | not built |
-| The AI child summary for a parent | **being built** on another branch as this page is written |
+| The AI child summary for a parent | built, off by default: `bin/genkan-kid-summary` writes it only for a child whose card a parent has switched on, with a key set and `kids-summary.timer` enabled by hand; the child page shows exactly what would leave the house; `test/ai-summary-test.sh` |
 | The charter changes in section 6 | proposed here, not made |
 | A hosted token option | not built, not decided, and needs the charter changed first |
 | Friends, sharing, anything between houses | not designed |

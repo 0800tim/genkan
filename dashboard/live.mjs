@@ -85,11 +85,15 @@ const LIVE_SPEC = `table inet kids {
   }
 }`;
 
-const run = (cmd, args, timeout = 2500, input = null) => new Promise(res => {
+export const runCmd = (cmd, args, timeout = 2500, input = null) => new Promise(res => {
   const child = execFile(cmd, args, { timeout, maxBuffer: 8 << 20 },
     (e, so, se) => res({ ok: !e, out: so || "", err: (se || "") + (e ? ` ${e.message}` : "") }));
-  if (input != null) { child.stdin.end(input); }
+  // A command that exits without reading (docker, when the gateway is down)
+  // makes this write fail with EPIPE. The callback above already reports the
+  // failure; uncaught, the error took the whole dashboard down.
+  if (input != null) { child.stdin.on("error", () => {}); child.stdin.end(input); }
 });
+const run = runCmd;
 
 // --- parsing ---------------------------------------------------------------
 

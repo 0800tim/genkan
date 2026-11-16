@@ -83,22 +83,31 @@ a{color:inherit}
 .brand span{color:var(--ink-muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tbtn{background:var(--surface);border:1px solid var(--line);color:var(--ink-2);
   border-radius:999px;padding:6px 11px;font-size:12px;cursor:pointer;flex:none}
-/* The menu wraps rather than scrolls: nothing is ever cut off. The everyday
-   pages sit in the row; the rest live under More, which is a details element
-   so it works with no script and closes on its own when focus leaves. */
-nav{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;align-items:center}
-nav a,nav .more>summary{flex:none;text-decoration:none;padding:8px 14px;border-radius:999px;font-size:13px;
-  border:1px solid var(--line);background:var(--surface);color:var(--ink-2);font-weight:500;cursor:pointer;list-style:none;white-space:nowrap}
-nav .more>summary::-webkit-details-marker{display:none}
-nav a.sel,nav .more.sel>summary{background:var(--ink);color:var(--plane);border-color:var(--ink)}
-nav .more{position:relative}
-nav .more>summary::after{content:" \\25BE";font-size:11px;opacity:.7}
-nav .more[open]>summary::after{content:" \\25B4"}
-nav .more>div{position:absolute;top:calc(100% + 6px);left:0;z-index:30;display:flex;flex-direction:column;gap:4px;min-width:180px;
-  padding:6px;border-radius:14px;border:1px solid var(--line);background:var(--surface);box-shadow:0 10px 30px rgba(0,0,0,.18)}
-nav .more>div a{border:0;background:transparent;border-radius:10px;padding:8px 12px}
-nav .more>div a:hover{background:color-mix(in oklab,var(--ink) 8%,transparent)}
-nav .more>div a.sel{background:var(--ink);color:var(--plane)}
+/* The menu: one button in the top bar that opens every page, each with an
+   icon. A details element, so it opens and closes with no script at all; the
+   script only closes it on Escape or a tap outside. Asked for on 2026-11-17:
+   nine pills wrapping into three rows was most of a phone's first screen. */
+.menu{flex:none;position:relative}
+.menu>summary{list-style:none;cursor:pointer;display:grid;place-items:center;width:44px;height:44px;border-radius:12px;
+  border:1px solid var(--line);background:var(--surface);color:var(--ink)}
+.menu>summary::-webkit-details-marker{display:none}
+.menu>summary svg{width:22px;height:22px}
+.menu[open]>summary{border-color:var(--ember);color:var(--ember)}
+.menu nav{position:absolute;top:calc(100% + 8px);left:0;z-index:40;width:min(300px,calc(100vw - 24px));max-height:calc(100vh - 90px);
+  overflow:auto;display:flex;flex-direction:column;gap:2px;padding:8px;border-radius:16px;border:1px solid var(--line);
+  background:var(--surface);box-shadow:0 14px 40px rgba(0,0,0,.28)}
+.menu nav a{display:flex;align-items:center;gap:14px;min-height:46px;padding:8px 12px;border-radius:12px;text-decoration:none;
+  color:var(--ink-2);font-size:15px;font-weight:500}
+.menu nav a svg{width:22px;height:22px;flex:none;opacity:.85}
+.menu nav a:hover{background:color-mix(in oklab,var(--ink) 8%,transparent);color:var(--ink)}
+.menu nav a.sel{background:var(--ember);color:var(--on-ember)}
+.menu nav a.sel svg{opacity:1}
+.menu nav hr{border:0;border-top:1px solid var(--line);margin:6px 4px}
+.here{flex:none;color:var(--ink-2);font-size:14px;font-weight:600;white-space:nowrap}
+@media (max-width:400px){.here{display:none}}
+/* The wordmark keeps its own width: with the menu button beside it, the
+   shrinkable brand box squeezed it to a sliver on a phone (2026-11-17). */
+.brand .lgm{flex:none;width:102px}
 /* The theme button shows where a click takes you: a moon in the light, a sun in the dark. */
 .tbtn .sun{display:none}.tbtn .moon{display:inline}
 html[data-theme=dark] .tbtn .sun{display:inline}html[data-theme=dark] .tbtn .moon{display:none}
@@ -111,7 +120,10 @@ html[data-theme=dark] .tbtn .sun{display:inline}html[data-theme=dark] .tbtn .moo
 .card.flat{background:transparent;border:0;padding:0}
 h2{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:var(--ink-muted);
   margin:0 0 10px;font-weight:600}
-h3{font-size:16px;margin:0 0 2px;font-weight:600}
+h3,h2.kname{font-size:16px;margin:0 0 2px;font-weight:600}
+/* A child's name heads their card: an h2 for the page outline, styled as the
+   h3 it used to be, not as the small uppercase section labels. */
+h2.kname{text-transform:none;letter-spacing:0;color:var(--ink)}
 .sub{color:var(--ink-muted);font-size:12.5px;margin:0 0 12px}
 
 /* ---- hero + stat tiles ---- */
@@ -130,8 +142,9 @@ h3{font-size:16px;margin:0 0 2px;font-weight:600}
 .kid{background:var(--surface);border:1px solid var(--line);border-radius:16px;
   padding:15px;margin-bottom:12px}
 .kh{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:10px}
-.kh h3{flex:1;min-width:100px}
+.kh h3,.kh h2.kname{flex:1;min-width:100px}
 .tag{color:var(--ink-muted);font-size:12px;font-weight:400}
+.gpnote{font-style:italic;color:var(--ink-2)}
 .pill{font-size:11px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);
   color:var(--ink-2);background:var(--surface-2);white-space:nowrap}
 .pill.study{background:var(--ember-soft);border-color:transparent;color:var(--ember);font-weight:600}
@@ -391,11 +404,8 @@ body::before{content:"";position:fixed;inset:0 0 auto;height:340px;pointer-event
 .tbtn{transition:border-color .15s,color .15s}
 .tbtn:hover{border-color:var(--ember);color:var(--ember)}
 
-/* Nav: the current view is ember-lit rather than a flat black slug. */
-nav a{transition:border-color .15s,color .15s,background .15s}
-nav a:hover{border-color:var(--axis);color:var(--ink)}
-nav a.sel{background:var(--ember);border-color:var(--ember);color:var(--on-ember);
-  box-shadow:0 2px 12px color-mix(in oklab,var(--ember) 34%,transparent)}
+/* Menu: the current view is ember-lit. */
+.menu nav a{transition:color .15s,background .15s}
 
 /* Cards: a hairline of lift, and a top edge that catches the light in dark
    mode the way a real panel would. */
@@ -442,6 +452,9 @@ summary:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--ember);ou
 // adds the tooltip layer, the theme toggle, and the existing control calls.
 // ---------------------------------------------------------------------------
 const JS = `
+/* The menu closes on Escape, or on a tap anywhere outside it. */
+document.addEventListener('keydown',function(e){if(e.key==='Escape'){var m=document.querySelector('details.menu[open]');if(m){m.removeAttribute('open');m.querySelector('summary').focus();}}});
+document.addEventListener('click',function(e){var m=document.querySelector('details.menu[open]');if(m&&!m.contains(e.target))m.removeAttribute('open');});
 const DTOK=(document.cookie.match(/(?:^|; )dash=([^;]*)/)||[])[1]||'';
 function H(){return DTOK?{'content-type':'application/json','x-dash-token':DTOK}:{'content-type':'application/json'};}
 function say(t){var m=document.getElementById('msg');if(m)m.textContent=t;}
@@ -467,8 +480,8 @@ function giveBack(who){
   if(m===null)return; m=parseInt(m,10);
   if(!(m>0&&m<=1440)){say('A number of minutes, between 1 and 1440.');return;}
   act('bonus',who,String(m));}
-async function assign(mac){const label=document.getElementById('lbl_'+mac).value||'device';
-  const who=document.getElementById('who_'+mac).value;
+async function assign(mac,slot){slot=slot||'';const label=document.getElementById('lbl_'+mac+slot).value||'device';
+  const who=document.getElementById('who_'+mac+slot).value;
   /* Never guess an owner. An empty picker used to fall through to whoever
      sorted first, which quietly gave one child somebody else's laptop. */
   if(!who){say('Pick who this device belongs to first.');return;}
@@ -494,6 +507,8 @@ async function setGoal(cid){
   say('saving the goal...');
   const {r,j}=await post('/api/goal',{child_id:cid,metric:m,direction:d,target_min:Math.round(h*60)});
   done(r,j,500);}
+async function goalProp(id,decision){say(decision==='approve'?'setting the goal...':'answering...');
+  const {r,j}=await post('/api/goal-proposal',{id,decision});done(r,j,600);}
 async function delGoal(id){say('removing the goal...');
   const {r,j}=await post('/api/goal',{id:id,remove:true});done(r,j,500);}
 
@@ -596,26 +611,50 @@ const DEMO_BAR = DEMO ? `<div class="demobar" role="note">
   network is behind it. <a href="https://genkan.nz/">About Genkan</a></span>
 </div>` : "";
 
+// The menu's icons: 24-unit line drawings in the current text colour.
+const ICON_PATHS = {
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+  home: '<path d="M4 11l8-7 8 7"/><path d="M6 10v10h12V10"/><path d="M10 20v-6h4v6"/>',
+  pulse: '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
+  calendar: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+  chart: '<path d="M4 20V4"/><path d="M4 20h16"/><rect x="7" y="12" width="3" height="5"/><rect x="12" y="8" width="3" height="9"/><rect x="17" y="10" width="3" height="7"/>',
+  learn: '<path d="M2 9l10-5 10 5-10 5z"/><path d="M6 11v5c3 2 9 2 12 0v-5"/>',
+  devices: '<rect x="3" y="5" width="13" height="10" rx="1.5"/><path d="M1 18h17"/><rect x="18" y="8" width="5" height="11" rx="1"/>',
+  family: '<circle cx="8" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M2 20c0-4 3-6 6-6s6 2 6 6"/><path d="M14 20c0-3 1.5-5 3-5s4 1.5 4 5"/>',
+  camera: '<rect x="3" y="7" width="18" height="13" rx="2"/><circle cx="12" cy="13.5" r="3.5"/><path d="M8 7l1.5-3h5L16 7"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+  trend: '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  server: '<rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/>',
+  gauge: '<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 18l4-6"/>',
+};
+const icon = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[n] || ""}</svg>`;
+
 export function shell({ tab, body, title = "Genkan" }) {
-  // The everyday pages in the row; the rest under More. Wrapping means a
-  // narrow screen shows two rows rather than cutting the last one off.
-  const nav = [["/", "Home"], ["/live", "Right now"], ["/week", "Week"],
-    ["/analytics", "Analytics and logs"], ["/earn", "Learn to earn"], ["/devices", "Devices"],
-    ["/family", "Family"], ["/settings", "Settings"]];
-  const more = [["/trends", "Trends"], ["/notify", "Notifications"], ["/system", "System"],
-    ["/speed", "Speed", "Measures the gateway's own wire, and its connection to the internet"]];
-  const link = ([h, l, t]) => `<a href="${h}"${tab === h ? ' class="sel" aria-current="page"' : ""}${t ? ` title="${esc(t)}"` : ""}>${esc(l)}</a>`;
-  const moreSel = more.some(([h]) => h === tab);
+  // Every page, in one menu, each with an icon. The everyday pages first; a
+  // rule; then the rest. Icons are inline SVG drawn with currentColor, so
+  // they follow light and dark and need nothing fetched.
+  const pages = [["/", "Home", "home"], ["/live", "Right now", "pulse"], ["/week", "Week", "calendar"],
+    ["/analytics", "Analytics and logs", "chart"], ["/earn", "Learn to earn", "learn"], ["/devices", "Devices", "devices"],
+    ["/family", "Family", "family"], ["/cameras", "Cameras", "camera"], ["/settings", "Settings", "gear"], null,
+    ["/trends", "Trends", "trend"], ["/notify", "Notifications", "bell"], ["/system", "System", "server"],
+    ["/speed", "Speed", "gauge", "Measures the gateway's own wire, and its connection to the internet"]];
+  const link = p => !p ? "<hr>" : `<a href="${p[0]}"${tab === p[0] ? ' class="sel" aria-current="page"' : ""}${p[3] ? ` title="${esc(p[3])}"` : ""}>${icon(p[2])}<span>${esc(p[1])}</span></a>`;
+  const here = (pages.find(p => p && p[0] === tab) || [])[1] || "";
   return `<!doctype html><html lang="en-NZ"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>${esc(title)}</title><style>${CSS}${LOGO_CSS}${POLISH}${LIVE_CSS}${MANAGE_CSS}${HOUSEHOLD_CSS}${SYS_CSS}${SCHEDULE_CSS}${ANALYTICS_CSS}${SETTINGS_CSS}${DEMO_CSS}</style></head><body>
-<div class="top"><div class="brand">${KANJI_SVG}${wordmarkSVG()}
+<link rel="manifest" href="/manifest.webmanifest"><meta name="theme-color" content="#14161f">
+<link rel="icon" href="/icons/genkan-192.png"><link rel="apple-touch-icon" href="/icons/genkan-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<title>${esc(title)}</title><style>.vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}${CSS}${LOGO_CSS}${POLISH}${LIVE_CSS}${MANAGE_CSS}${HOUSEHOLD_CSS}${SYS_CSS}${SCHEDULE_CSS}${ANALYTICS_CSS}${SETTINGS_CSS}${DEMO_CSS}</style></head><body>
+<div class="top"><details class="menu"><summary aria-label="Menu: all pages">${icon("menu")}</summary>
+  <nav aria-label="Pages">${pages.map(link).join("")}</nav></details><div class="brand">${KANJI_SVG}${wordmarkSVG()}
   <span>the family router</span></div>
+  ${here ? `<span class="here">${esc(here)}</span>` : ""}
   <button class="tbtn" onclick="toggleTheme()" aria-label="Switch light or dark" title="Light or dark"><span class="moon" aria-hidden="true">&#9790;</span><span class="sun" aria-hidden="true">&#9788;</span></button></div>
-<nav>${nav.map(link).join("")}<details class="more${moreSel ? " sel" : ""}"><summary aria-label="More pages">More</summary><div>${more.map(link).join("")}</div></details></nav>
 <div class="msg" id="msg" role="status" aria-live="polite"></div>
-${DEMO_BAR}${body}
+${DEMO_BAR}<main id="main"><h1 class="vh">${esc(title)}</h1>${body}</main>
 <div id="tip" role="tooltip" aria-hidden="true"></div>
 <script>${JS}${MANAGE_JS}${HOUSEHOLD_JS}${LIVE_JS}${SYS_JS}${SCHEDULE_JS}${ANALYTICS_JS}${SETTINGS_JS}</script></body></html>`;
 }
@@ -708,8 +747,14 @@ function timeBar(k, times) {
   const cls = outOfTime ? "over" : pct < 25 ? "near" : "";
   const buttons = `<span><button class="mini" onclick="act('bonus','${esc(k.name)}','15')">+15 min</button>`
     + `<button class="mini" onclick="act('bonus','${esc(k.name)}','30')">+30 min</button>`
-    + `<button class="mini" onclick="act('earn','${esc(k.name)}','Dishes')">🧽 dishes +30</button></span>`;
-  if (unlimited) return `<div class="tmeta"><span>No daily limit (teen tier). Used ${esc(fmt.min(t.used_min || 0))} today.</span>${buttons}</div>`;
+    + `<button class="mini" onclick="act('earn','${esc(k.name)}','Dishes')">🧽 dishes +30</button>`
+    // For TODAY only: a grant is a row against today's date (genkan grant),
+    // so none of these needs putting back tomorrow.
+    + `<button class="mini" title="30 more minutes of gaming, today only" onclick="act('grant','${esc(k.name)}','gaming 30')">🎮 +30 today</button>`
+    + `<button class="mini" title="30 more minutes of video, today only" onclick="act('grant','${esc(k.name)}','video 30')">📺 +30 today</button>`
+    + (unlimited ? "" : `<button class="mini" title="No limits for the rest of today. Bedtime still applies, and tomorrow is normal." onclick="if(confirm('No limits for ${esc(k.name)} for the rest of today? Bedtime still applies.'))act('unlimited','${esc(k.name)}')">♾️ unlimited today</button>`)
+    + `</span>`;
+  if (unlimited) return `<div class="tmeta"><span>No daily limit. Used ${esc(fmt.min(t.used_min || 0))} today.</span>${buttons}</div>`;
   return `<div class="tbar ${outOfTime ? "spent" : ""}"><div class="tfill ${cls}" style="width:${pct.toFixed(1)}%"></div></div>
     <div class="tmeta"><span>${outOfTime ? `<b style="color:var(--crit)">Out of time</b> · ` : ""}`
     + `${rem} of ${total} min left today</span>${buttons}</div>`;
@@ -748,14 +793,28 @@ export function tonight(s, a) {
   </div></div>`;
 
   const pause = `<div class="card">
-    <button class="big stop" onclick="act('dinner','')">Dinner / family pause (all kids off)</button>
+    <button class="big stop" onclick="act('dinner','')">Dinner / family pause (all kids off for an hour, then back by itself)</button>
     <button class="big go" onclick="act('resume','')">Resume all</button></div>`;
 
-  const claims = s.claims.length ? `<div class="card"><h2>🧺 Waiting for your OK (${s.claims.length})</h2>`
+  // A goal a child suggested on /me. Every word of it that the child typed
+  // (the note) is escaped, and only the numeric id reaches an onclick.
+  const props = s.goalProps || [];
+  const aimOf = (d, m) => `${d === "at_least" ? "at least" : "no more than"} ${fmt.min(m)} a week`;
+  const propRows = props.map(p => {
+    const label = (GOAL_METRICS[p.metric] || { label: p.metric }).label.toLowerCase();
+    const replaces = p.cur_target ? ` <span class="tag">replaces ${esc(aimOf(p.cur_direction, p.cur_target))}</span>` : "";
+    const pin = p.via === "pin" ? ` <span class="tag" title="Asked with a PIN on a device that is not theirs">by PIN</span>` : "";
+    return `<div class="row"><span><b>${esc(p.kid)}</b> suggests a goal: ${esc(label)}, ${esc(aimOf(p.direction, p.target_min))}${replaces}${pin}
+        ${p.note ? `<br><q class="gpnote">${esc(p.note)}</q>` : ""}</span>
+      <span><button class="approve" onclick="goalProp(${Number(p.id)},'approve')">Set it</button>
+      <button class="decline" onclick="goalProp(${Number(p.id)},'decline')">Not this time</button></span></div>`;
+  }).join("");
+  const waiting = s.claims.length + props.length;
+  const claims = waiting ? `<div class="card"><h2>🧺 Waiting for your OK (${waiting})</h2>`
     + s.claims.map(c => `<div class="row"><span><b>${esc(c.kid)}</b> says: ${esc(c.task)} <code>+${c.minutes} min</code></span>
       <span><button class="approve" onclick="claim(${c.id},'approve')">Approve</button>
       <button class="decline" onclick="claim(${c.id},'decline')">No</button></span></div>`).join("")
-    + `</div>` : "";
+    + propRows + `</div>` : "";
 
   // Adults, household or visiting, do not get a screen-time card: they have no
   // budget, nothing to earn, and no control on this page reaches them.
@@ -765,7 +824,7 @@ export function tonight(s, a) {
     const t = (s.times || []).find(x => x.child_id === k.id) || {};
     const out = (t.remaining_min ?? 0) <= 0 && (t.used_min || 0) > 0;
     return `<div class="kid">
-      <div class="kh"><h3><a class="kidlink" href="/kid/${encodeURIComponent(k.name)}">${esc(k.name)}</a> <span class="tag">${k.age} · ${esc(k.policy_tier)}</span></h3>
+      <div class="kh"><h2 class="kname"><a class="kidlink" href="/kid/${encodeURIComponent(k.name)}">${esc(k.name)}</a> <span class="tag">${k.age} · ${esc(k.policy_tier)}</span></h2>
         ${st.study ? '<span class="pill study">Study mode</span>' : ""}
         ${out ? '<span class="pill out">Out of time</span>' : ""}
         ${st.inetOff ? '<span class="pill">Internet off</span>' : ""}</div>
@@ -838,6 +897,12 @@ function deviceClues(c) {
 
 function deviceAssignRow(d, people, opts = {}) {
   const key = esc(d.mac || "");
+  // The same device can be on the page twice (the unassigned list, and its
+  // Change row in the full table). With one id for both, Assign read whichever
+  // came first, so a parent who picked an owner in the second got "pick who
+  // this belongs to first", or saved the other row's values. Each copy has
+  // its own slot now.
+  const slot = opts.change ? "_chg" : "";
   const owner = d.person || "";
   const name = d.label || d.hostname || "";
   return `<div class="row"><span><b>${esc(d.hostname || d.label || "(no name)")}</b> <code>${key}</code>
@@ -845,9 +910,9 @@ function deviceAssignRow(d, people, opts = {}) {
       ${owner ? `<span class="tag">now ${esc(owner)}${esc(roleTag(d.person_kind))}</span>` : ""}
       ${randomMac(d.mac) ? `<span class="tag warn" title="${esc(RANDOM_MAC_NOTE)}">random address</span>` : ""}
       ${deviceClues(opts.clue)}</span>
-    <span class="assign"><input id="lbl_${key}" value="${esc(name)}" placeholder="e.g. Ben phone" aria-label="Name for ${key}">
-      <select id="who_${key}" aria-label="Owner for ${key}">${assignOptions(people, owner)}</select>
-      <button class="approve" onclick="assign('${key}')">${opts.change ? "Change" : "Assign"}</button></span></div>`;
+    <span class="assign"><input id="lbl_${key}${slot}" value="${esc(name)}" placeholder="e.g. Ben phone" aria-label="Name for ${key}">
+      <select id="who_${key}${slot}" aria-label="Owner for ${key}">${assignOptions(people, owner)}</select>
+      <button class="approve" onclick="assign('${key}','${slot}')">${opts.change ? "Change" : "Assign"}</button></span></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1004,12 +1069,14 @@ function trendHalves(days, win) {
 }
 
 // A pill that says something a parent can act on: how often a metered category
-// ran past its own daily budget in this window.
+// ran past its own daily budget in this window. Each day against that day's
+// cap (d.caps: the standing budget plus any extra granted for that day), not
+// today's, which may carry today's grant.
 function budgetPill(k, win) {
   const budgeted = METERED.filter(c => k.budgets[c] > 0);
   if (!budgeted.length) return '<span class="pill">No category budgets set</span>';
   let over = 0;
-  for (const d of k.days) if (budgeted.some(c => d[c] > k.budgets[c])) over++;
+  for (const d of k.days) if (budgeted.some(c => d[c] > (d.caps?.[c] ?? k.budgets[c]))) over++;
   if (!over) return '<span class="pill" style="color:var(--ok)">Inside every budget</span>';
   return `<span class="pill">Over a budget on ${over} of ${k.days.length} days</span>`;
 }
@@ -1104,7 +1171,7 @@ function kidTrends(k, win, { link = true } = {}) {
     ? `<a class="kidlink" href="/kid/${encodeURIComponent(k.name)}">${esc(k.name)}</a>`
     : esc(k.name);
   return `<div class="kid" id="${esc(anchor)}">
-    <div class="kh"><h3>${heading} <span class="tag">${k.age} · ${esc(k.policy_tier)}</span></h3>
+    <div class="kh"><h2 class="kname">${heading} <span class="tag">${k.age} · ${esc(k.policy_tier)}</span></h2>
       ${budgetPill(k, win)}</div>
     <div class="tiles">
       <div class="tile"><span class="lab">Online, last ${win} days</span>
@@ -1365,7 +1432,7 @@ function weekKid(k, dg, goalsMissing) {
   const earnedBits = [];
   if (k.quizCount) earnedBits.push(`${k.quizCount} quiz${k.quizCount === 1 ? "" : "zes"} passed, +${k.quizMin} min${k.quizTopics.length ? ` (${k.quizTopics.map(x => x.topic).slice(0, 4).join(", ")})` : ""}`);
   if (k.chores.length) earnedBits.push(`${k.chores.length} chore${k.chores.length === 1 ? "" : "s"} approved, +${k.chores.reduce((a, c) => a + c.minutes, 0)} min`);
-  if (k.taskCount && !k.chores.length) earnedBits.push(`${k.taskCount} task${k.taskCount === 1 ? "" : "s"} credited by a parent, +${k.taskMin} min`);
+  if (k.taskCount) earnedBits.push(`${k.taskCount} task${k.taskCount === 1 ? "" : "s"} credited by a parent, +${k.taskMin} min`);
   const earned = `<div class="mhead">Earned</div>` + (earnedBits.length
     ? earnedBits.map(b => `<div class="row"><span>${esc(b)}</span></div>`).join("")
     : `<div class="empty">No quizzes or chores this week. The portal is always open, and a quiz is five minutes of work for ten minutes of time.</div>`);
@@ -1388,8 +1455,8 @@ function weekKid(k, dg, goalsMissing) {
       : `<div class="empty">Nothing flagged for ${esc(k.name)} this week.</div>`);
 
   return `<div class="kid" id="${esc(k.name.toLowerCase())}">
-    <div class="kh"><h3><a class="kidlink" href="/kid/${encodeURIComponent(k.name)}">${esc(k.name)}</a>
-      <span class="tag">${k.age} · ${esc(k.policy_tier)}</span></h3>
+    <div class="kh"><h2 class="kname"><a class="kidlink" href="/kid/${encodeURIComponent(k.name)}">${esc(k.name)}</a>
+      <span class="tag">${k.age} · ${esc(k.policy_tier)}</span></h2>
       <a class="mini" style="text-decoration:none" href="/kid/${encodeURIComponent(k.name)}">Everything about ${esc(k.name)}</a></div>
     <p class="said">${esc(line)}</p>
     <div class="tiles">
@@ -1444,7 +1511,7 @@ export function digestText(dg) {
     if (k.quizCount) earned.push(`${plural(k.quizCount, "quiz", "quizzes")} passed, +${k.quizMin} min`
       + (k.quizTopics.length ? ` on ${k.quizTopics.map(x => x.topic).slice(0, 4).join(", ")}` : ""));
     if (k.chores.length) earned.push(`${plural(k.chores.length, "chore", "chores")} approved, +${k.chores.reduce((a, c) => a + c.minutes, 0)} min`);
-    if (k.taskCount && !k.chores.length) earned.push(`${plural(k.taskCount, "task", "tasks")} credited by a parent, +${k.taskMin} min`);
+    if (k.taskCount) earned.push(`${plural(k.taskCount, "task", "tasks")} credited by a parent, +${k.taskMin} min`);
     L.push(`  earned: ${earned.length ? earned.join("; ") : "no quizzes or chores this week"}`);
     const chat = [
       ...k.alerts.filter(x => !x.acknowledged)
@@ -1474,7 +1541,7 @@ export function kid(s, kd, ins = null) {
   // off should not have to scroll past a chart to do it.
   const head = `<p class="crumb"><a href="/">‹ Home</a> · <a href="/family">Family</a></p>
     <div class="card"><div class="kh">
-      <h3 style="font-size:22px">${esc(c.name)} <span class="tag">${c.age} · ${esc(c.policy_tier)} tier</span></h3>
+      <h2 class="kname" style="font-size:22px">${esc(c.name)} <span class="tag">${c.age} · ${esc(c.policy_tier)} tier</span></h2>
       ${st.study ? '<span class="pill study">Study mode</span>' : ""}
       ${out ? '<span class="pill out">Out of time</span>' : ""}
       ${st.inetOff ? '<span class="pill">Internet off</span>' : ""}</div>

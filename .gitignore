@@ -3,6 +3,7 @@
 *.local
 secrets.env
 config.env
+portal.env
 node_modules/
 dashboard/node_modules/
 # Commercial thinking lives in ../genkan-commercial, never here
@@ -15,3 +16,6 @@ secrets.env.*
 !secrets.env.example
 # Agent worktrees are working copies, never content.
 .claude/worktrees/
+
+# Python bytecode, from running a script or a test.
+__pycache__/

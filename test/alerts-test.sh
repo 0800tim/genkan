@@ -24,7 +24,11 @@ pass=0; fail=0
 ok(){  pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "$1"; }
 bad(){ fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "$1"; }
 sql(){ docker exec -i "$PG" psql -U postgres -d "$DB" -tAc "$1" 2>&1; }
+# GW_CONTAINER is a name no container has. genkan-alerts reads AND resets the
+# gateway's tor_dev counter, so a suite pointed at the real gateway would eat
+# the household's own Tor attempts. The Tor checks below use a fake nft.
 run_alerts(){ GENKAN_DB="$DB" PG_CONTAINER="$PG" GENKAN_DB_ROLE=postgres \
+              GW_CONTAINER=genkan-test-no-such-container \
               bash "$R/bin/genkan-alerts" 2>&1; }
 cleanup(){ docker exec -i "$PG" psql -U postgres -qc "DROP DATABASE IF EXISTS $DB;" >/dev/null 2>&1; }
 trap cleanup EXIT
@@ -177,6 +181,63 @@ if command -v python3 >/dev/null; then
 else
   bad "python3 is missing, so the repo-wide sweep did not run"
 fi
+
+# ---- the IP road: attempts at a Tor relay ----------------------------------
+# A Tor client with relay addresses baked in never asks DNS anything, so only
+# the firewall's tor_dev counter sees it. A fake nft stands in for the gateway:
+# it prints whatever counters the test writes, and records being reset.
+echo
+echo "Tor attempts the firewall refused are reported"
+FAKE=$(mktemp -d); trap 'cleanup; rm -rf "$FAKE"' EXIT
+cat > "$FAKE/nft" <<'NFT'
+#!/usr/bin/env bash
+case "$*" in
+  "-j list set inet kids tor_dev") cat "$(dirname "$0")/tor.json";;
+  "flush set inet kids tor_dev")   echo flushed >> "$(dirname "$0")/flushes";;
+  *) exit 1;;
+esac
+NFT
+chmod +x "$FAKE/nft"
+torset(){ # torset "<ip> <packets>" ...
+  { printf '{"nftables":[{"set":{"name":"tor_dev","elem":['; local first=1 ip pk
+    for pair in "$@"; do ip=${pair% *}; pk=${pair#* }
+      [ $first = 1 ] || printf ','; first=0
+      printf '{"elem":{"val":"%s","counter":{"packets":%s,"bytes":%s}}}' "$ip" "$pk" $((pk*60)); done
+    printf ']}}]}'; } > "$FAKE/tor.json"; }
+tor_alerts(){ PATH="$FAKE:$PATH" NFT_DIRECT=1 GENKAN_DB="$DB" PG_CONTAINER="$PG" \
+              GENKAN_DB_ROLE=postgres bash "$R/bin/genkan-alerts" 2>&1; }
+# Clear the flagged lookups the checks above wrote. Left in the window, they
+# raise a DNS Tor alert first, and one Tor alert per child per day is the rule,
+# so the counter's would be (correctly) suppressed and prove nothing.
+sql "DELETE FROM alerts; DELETE FROM dns_log" >/dev/null
+sql "UPDATE devices SET reserved_ip='192.168.60.88' WHERE id=$dev" >/dev/null
+torset "192.168.60.88 3"
+o=$(tor_alerts)
+n=$(sql "SELECT count(*) FROM alerts WHERE child_id=$kid AND category='tor' AND device_id=$dev" | head -1)
+[ "$n" = 1 ] && ok "a refused relay connection raises a Tor alert, on the right child and device" \
+             || bad "no Tor alert for the child whose device tried a relay ($n); output: ${o:0:90}"
+d=$(sql "SELECT detail FROM alerts WHERE child_id=$kid AND category='tor'" | head -1)
+case "$d" in *"3 time(s)"*"refused every attempt"*) ok "and it says how many attempts, and that every one was refused";;
+             *) bad "the Tor alert's words: '$d'";; esac
+[ -s "$FAKE/flushes" ] && ok "the counter is reset after it is read, so the next run reports only what is new" \
+                       || bad "tor_dev was never reset"
+torset "192.168.60.88 9"; tor_alerts >/dev/null
+n=$(sql "SELECT count(*) FROM alerts WHERE child_id=$kid AND category='tor'" | head -1)
+[ "$n" = 1 ] && ok "a child trying again the same day is not alerted twice" || bad "Tor alerts for one child in one day: $n"
+torset "192.168.60.201 2" "192.168.60.202 1"; tor_alerts >/dev/null
+n=$(sql "SELECT count(*) FROM alerts WHERE child_id IS NULL AND category='tor'" | head -1)
+[ "$n" = 2 ] && ok "two unknown devices are two alerts, not one" || bad "unknown-device Tor alerts: $n, expected 2"
+d=$(sql "SELECT detail FROM alerts WHERE child_id IS NULL AND category='tor' LIMIT 1" | head -1)
+case "$d" in *"a device Genkan does not know"*) ok "and an unknown device is named by its address";;
+             *) bad "unknown-device wording: '$d'";; esac
+torset; o=$(tor_alerts)
+case "$o" in *ERROR*) bad "an empty counter produced an error: ${o:0:80}";; *) ok "an empty counter is a quiet run";; esac
+sql "DELETE FROM alerts WHERE category='tor'" >/dev/null
+o=$(run_alerts)
+n=$(sql "SELECT count(*) FROM alerts WHERE category='tor'" | head -1)
+case "$o$n" in *ERROR*) bad "no gateway to ask produced an error: ${o:0:80}";;
+               *0) ok "with no gateway to ask, the DNS pass still runs and nothing is invented";;
+               *) bad "Tor alerts appeared with no gateway ($n)";; esac
 
 echo
 echo "passed $pass, failed $fail"

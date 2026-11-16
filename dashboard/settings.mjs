@@ -314,7 +314,7 @@ export const SETTINGS_CSS = `
 .stsw{display:grid;grid-template-columns:180px minmax(0,1fr);gap:6px 16px;
   align-items:start;padding:12px 0;border-top:1px solid var(--line)}
 .stsw:first-of-type{border-top:0}
-.stsw h4{margin:4px 0 0;font-size:13.5px;font-weight:600}
+.stsw h3{margin:4px 0 0;font-size:13.5px;font-weight:600}
 .stsw .ctl{display:flex;gap:7px;align-items:center;flex-wrap:wrap;min-height:32px}
 .stsw .ctl input[type=number]{width:6.5em}
 .stsw .why{font-size:12.5px;color:var(--ink-muted);line-height:1.45;margin:4px 0 0;max-width:72ch}
@@ -333,8 +333,8 @@ export const SETTINGS_CSS = `
 .stst .s{font-size:11.5px;color:var(--ink-muted);margin-top:2px;line-height:1.35}
 .stret{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 16px;align-items:start;padding:11px 0;border-top:1px solid var(--line)}
 .stret:first-of-type{border-top:0}
-.stret h4{margin:0;font-size:13.5px;font-weight:600}
-.stret h4 code{font-size:12px;font-weight:400;color:var(--ink-muted);margin-left:6px}
+.stret h3{margin:0;font-size:13.5px;font-weight:600}
+.stret h3 code{font-size:12px;font-weight:400;color:var(--ink-muted);margin-left:6px}
 .stret .facts{font-size:12.5px;color:var(--ink-2);margin:2px 0 0;font-variant-numeric:tabular-nums}
 .stret .why{grid-column:1/-1;font-size:12.5px;color:var(--ink-muted);line-height:1.45;margin:2px 0 0;max-width:78ch}
 .stret .ctl{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
@@ -565,7 +565,7 @@ function allowPanel(d) {
 }
 
 function switchesPanel(d) {
-  const sw = (title, ctl, why) => `<div class="stsw"><h4>${title}</h4><div><div class="ctl">${ctl}</div><p class="why">${why}</p></div></div>`;
+  const sw = (title, ctl, why) => `<div class="stsw"><h3>${title}</h3><div><div class="ctl">${ctl}</div><p class="why">${why}</p></div></div>`;
   const ro = v => `<span class="ro">${v}</span>`;
   const modeSel = (id, cur) => `<select id="${id}" aria-label="${id}">${MODES.map(m =>
     `<option value="${m}"${m === cur ? " selected" : ""}>${m}</option>`).join("")}</select>`;
@@ -672,7 +672,7 @@ function storagePanel(d) {
   const rows = (s.tables || []).map(t => {
     const sens = t.what === "dns_log";
     return `<div class="stret">
-      <div><h4>${esc(WHAT_LABEL[t.what] || t.what)}<code>${esc(t.what)}</code>${sens ? ' <span class="pill sens">the sensitive one</span>' : ""}</h4>
+      <div><h3>${esc(WHAT_LABEL[t.what] || t.what)}<code>${esc(t.what)}</code>${sens ? ' <span class="pill sens">the sensitive one</span>' : ""}</h3>
         <p class="facts">${esc(human(t.bytes))} &middot; about ${esc(about(t.rows))} rows${t.oldest ? ` &middot; oldest ${esc(dateNZ(t.oldest))}` : " &middot; empty"}</p></div>
       <div class="ctl">${daysPicker(t.what, t.keep_days)}<button class="btn" type="button" onclick="stRetSave('${esc(t.what)}')">Save</button></div>
       <p class="why">${esc(t.note || "")}${sens ? ` <b>Its default is the shortest for a reason:</b> a family does not need a permanent

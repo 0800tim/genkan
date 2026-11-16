@@ -56,7 +56,7 @@ for _ in range(pages):
                     seen.add((ip,s)); rows.append((ip,s))
     older=d.get("oldest") or (data[-1].get("time") if data else None)
     if not older: break
-w=csv.writer(sys.stdout,delimiter="\t")
+w=csv.writer(sys.stdout,delimiter="\t",lineterminator="\n")   # as genkan-catmap
 for ip,s in rows: w.writerow([ip,s])
 PY
 )

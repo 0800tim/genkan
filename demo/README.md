@@ -16,10 +16,10 @@ this way.
 
 | Piece | What it does |
 |---|---|
-| `compose.yaml` | Three containers: `genkan-demo-db` (its own Postgres, its own volume, its own network), `genkan-demo-dashboard` and `genkan-demo-portal` (both node:22-slim, the repo's `dashboard/` mounted read only). |
+| `compose.yaml` | Three containers: `genkan-demo-db` (its own Postgres, its own volume, its own network), `genkan-demo-dashboard` and `genkan-demo-portal` (both node:24-slim, the repo's `dashboard/` mounted read only). |
 | `seed.sql` | The made-up household, six weeks of it, all written relative to `now()`. One child is deliberately out of time. |
 | `seed-learn.sql` | The children's learning history in the banks written for their own school years: rounds, study visits and badges, so the portal's Learning home shows a child part way through a year rather than a wall of "not started". It also writes the out-of-time child's internet block, which at home the gateway would write and the demo has no gateway to do. Runs after `seed.sql`. |
-| `reseed.sh` | Empties the demo database, loads every `config/db/schema*.sql` in order, then `seed.sql`. It needs to run `seed-learn.sql` after that as well (not yet wired in: see below). |
+| `reseed.sh` | Empties the demo database, loads the schema through `config/db/load.sh` (every schema file in order, then `grants.sql`), gives `kids_app` and `kids_portal` their demo logins, then loads `seed.sql` and `seed-learn.sql`. |
 | `../dashboard/live-demo.mjs` | The synthetic sampler that keeps the Right Now page moving. |
 | `../dashboard/sys-demo.mjs` | The invented box the System page describes: four cores, 8 GB, a 128 GB disk, three containers. Not this host. |
 
@@ -119,15 +119,38 @@ systemctl --user start genkan-demo-reseed.service   # the same thing, logged
   weeks before whenever it was last touched, and
 - anything a visitor changed goes back the way it was.
 
-`seed-learn.sql` has to be loaded after `seed.sql`, the same way (`"${PSQL[@]}"
-< seed-learn.sql`). Until `reseed.sh` does that itself, run it by hand after a
-reseed, or the Learning home shows the children with no history in their own
-years and Rangi's page says "kia ora" over a clock at zero.
+`test/demo-test.sh` runs this very script against a throwaway Postgres
+container (`DEMO_DB_CONTAINER=<name> demo/reseed.sh`), never the live one.
 
 It takes about three seconds and drops the schema first, because the repo's
 schema files are individually idempotent but the whole set is not re-runnable
 over itself (`schema-people.sql` recreates the `people` view that
 `schema-roles.sql` has since widened).
+
+## Who the servers are, and how much a visitor may write
+
+Neither server is the database superuser. The dashboard logs in as `kids_app`
+and the portal as `kids_portal`, the household's own roles, with exactly the
+rights `grants.sql` gives them at home: no running programs on the database
+server, no reading its files, no new tables. Only `reseed.sh` uses `postgres`.
+
+The demo takes writes from anybody, on purpose, but each visitor has a budget:
+120 POSTs an hour per visitor (by `cf-connecting-ip`, which Cloudflare sets),
+and 3,000 an hour for the whole demo, so a visitor who changes address still
+meets a ceiling. The dashboard and the portal each keep their own budget
+(dashboard/demo-limit.mjs); the portal's refusal is a page a child can read. Reads are never limited. `DEMO_POST_MAX`, `DEMO_POST_ALL` and
+`DEMO_POST_WINDOW_S` change the numbers. None of this exists at home: it
+switches on with `GENKAN_DEMO=1`, and only then is the header read.
+
+**Switching a running demo over (once, after the 2026-10-17 change).** Reseed
+first, then recreate, in that order. The new containers log in as roles that
+only the new `reseed.sh` sets up; the old containers keep working through the
+reseed because they still log in as `postgres`.
+
+```sh
+demo/reseed.sh
+docker compose -f demo/compose.yaml up -d demo-dashboard demo-portal
+```
 
 ## Picking up code changes
 

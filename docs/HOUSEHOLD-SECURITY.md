@@ -172,6 +172,39 @@ genkan iot set "Printer" internet_out none
 Changes are recorded, and nothing takes effect until `genkan iot apply` (which
 `mode` runs for you).
 
+## A camera hub on this machine
+
+If you run your own camera hub (go2rtc, a recorder, a dashboard) on the same
+machine as Genkan, it can watch your cameras without any of them being opened
+to anything else:
+
+```
+genkan iot set "Lounge camera" reachable_from_hub yes
+```
+
+From then on this machine, and nothing else, may open the camera's video
+stream (RTSP, port 554) and its pan-and-tilt controls (ONVIF, port 2020). No
+other port on the camera, no other device on the kids' network, and nothing
+on your house network or tailnet gets that. The camera still cannot start a
+conversation with this machine, and each time the hub connects it is counted
+and noted in the gateway's log. `no` closes it again within about 15 seconds.
+
+Genkan also keeps watch on a camera named for the hub. If anything else tries
+to connect to it through Genkan, or the camera tries to reach into your own
+networks (which a camera somebody else has taken over tends to do), you get an
+alert saying where it came from. `genkan iot show "Lounge camera"` lists the
+hub's connections, what was refused, and the places the camera talks out to.
+One thing it cannot see: a phone or laptop on the same wifi as the camera
+talks to it directly, without passing through Genkan, so the camera's own
+password is what protects it from them. Make it long.
+
+Two things the hub has to do its side: ask for the video over TCP, and pull
+the camera's motion events rather than wait for them to be pushed. Both of
+the other ways would mean the camera starting a conversation with this
+machine, which stays refused. And any program on this machine can use the
+opening, so the camera's own password still matters. The full reasoning is
+in DECISIONS.md, "A camera hub on the host".
+
 ## What happens when something goes wrong
 
 The design assumption is that Genkan itself will occasionally have a bad day,

@@ -235,6 +235,95 @@ grep -q 'conversation tonight' "$TMP/ok.log" \
   || bad "retired alerts were not recorded, so they would be reconsidered next run"
 
 echo
+echo "The weekly digest: queued once a week, delivered by the same rules, no names on a phone"
+# genkan-notify digest runs as kids_agent here, with only the grants it has at
+# home. Last week, for TestKid: 135 minutes over two days, two quizzes, a chore
+# approved on the dashboard (a claim AND a task event, counted once), a chore
+# credited with genkan earn, and one alert. Every route below is the stand-in.
+digest(){ GENKAN_DB="$DB" GENKAN_DB_ROLE=kids_agent PG_CONTAINER="$PG" bash "$R/bin/genkan-notify" digest "$@" 2>&1; }
+psql "DELETE FROM notify_routes; DELETE FROM alerts;" >/dev/null
+TK=$(psql "SELECT id FROM children WHERE name='TestKid'")
+LW="date_trunc('week', now() - interval '7 days')"
+psql "INSERT INTO time_ledger(child_id,day,budget_min,used_min) VALUES
+        ($TK, ($LW)::date, 120, 90), ($TK, ($LW)::date + 2, 120, 45)
+      ON CONFLICT (child_id,day) DO UPDATE SET used_min=EXCLUDED.used_min;
+      INSERT INTO tasks(name,minutes) VALUES ('Dishes',30) ON CONFLICT DO NOTHING;
+      INSERT INTO earn_claims(ts,child_id,task_id,status,decided_by,decided_ts)
+        SELECT $LW + interval '1 day 19 hours', $TK, id, 'approved', 'dashboard', $LW + interval '1 day 19 hours' FROM tasks WHERE name='Dishes';
+      INSERT INTO time_events(ts,child_id,minutes,kind,reason,by) VALUES
+        ($LW + interval '1 day 18 hours', $TK, 10, 'earn', 'quiz:times-tables', 'portal'),
+        ($LW + interval '3 days 18 hours', $TK, 10, 'earn', 'quiz:nz-geography', 'portal'),
+        ($LW + interval '1 day 19 hours', $TK, 30, 'earn', 'task:Dishes', 'dashboard'),
+        ($LW + interval '4 days 10 hours', $TK, 20, 'earn', 'task:Mow the lawn', 'agent');
+      INSERT INTO alerts(ts,child_id,severity,category,domain,detail,acknowledged)
+        VALUES ($LW + interval '2 days 21 hours', $TK, 'warn', 'proxy-vpn', 'a-vpn.example', 'looked up a vpn', true);" >/dev/null
+o=$(digest)
+d=$(psql "SELECT severity||'|'||detail FROM alerts WHERE category='weekly-digest'")
+nk=$(psql "SELECT count(*) FROM children WHERE kind='child' AND active")
+[ "$(psql "SELECT count(*) FROM alerts WHERE category='weekly-digest'")" = 1 ] && grep -q "queued the digest" <<<"$o" \
+  && ok "digest queues one alert for last week" || bad "digest: $o"
+grep -q "^warn|" <<<"$d" && ok "at 'warn', so a default route carries it and it keeps its own words" || bad "digest severity: $d"
+grep -q "$nk children, 2h 15m online, 2 quizzes passed, 2 jobs done, 1 alert about them\." <<<"$d" \
+  && ok "the summary counts the week right, a dashboard-approved chore once" || bad "digest summary: $d"
+grep -qE "TestKid|child-1[146]|a-vpn|\.example" <<<"$d" && bad "the summary names a child or a site: $d" \
+  || ok "the summary names no child and no site"
+o=$(digest); o2=$(digest "$(psql "SELECT (($LW)::date + 3)::text")")
+[ "$(psql "SELECT count(*) FROM alerts WHERE category='weekly-digest'")" = 1 ] && grep -q "queued already" <<<"$o" && grep -q "queued already" <<<"$o2" \
+  && ok "running it again, or for any day of the same week, queues nothing more" || bad "second digest: $o / $o2"
+o=$(digest "$(psql "SELECT CURRENT_DATE::text")")
+grep -q "not over yet" <<<"$o" && [ "$(psql "SELECT count(*) FROM alerts WHERE category='weekly-digest'")" = 1 ] \
+  && ok "this week has no digest until it is over" || bad "current week: $o"
+o1=$(digest "2026-13-01"); o2=$(digest "2026-10-01'; DELETE FROM alerts; --")
+grep -q "not a real date" <<<"$o1" && grep -q "takes 'last' or a date" <<<"$o2" && [ "$(psql "SELECT count(*) FROM alerts")" -ge 2 ] \
+  && ok "an impossible date and a quote are refused" || bad "digest refusals: $o1 | $o2"
+
+# Delivery on a default route: detail off, so the words and nothing else.
+printf '%s\n' "$OK_URL" | notify add ntfy plainroute >/dev/null
+: > "$TMP/ok.log"; notify run >/dev/null
+msg=$(cat "$TMP/ok.log")
+grep -q '"title": "Genkan: last week"' <<<"$msg" && grep -q "Week page of the dashboard at home" <<<"$msg" \
+  && ok "a default route gets one message saying the digest is ready and where" || bad "plain delivery: $msg"
+grep -q "online" <<<"$msg" && bad "a route that did not ask for detail got the summary" || ok "and not the summary, because the route did not ask for detail"
+: > "$TMP/ok.log"; psql "UPDATE notify_log SET ts = ts - interval '10 minutes'" >/dev/null; notify run >/dev/null
+[ ! -s "$TMP/ok.log" ] && ok "never twice: the next run sends nothing" || bad "the digest went twice: $(cat "$TMP/ok.log")"
+# A route that asked for detail gets the summary, still with no name.
+psql "DELETE FROM notify_routes" >/dev/null
+printf '%s\n' "$OK_URL" | notify add ntfy detailroute --detail >/dev/null
+: > "$TMP/ok.log"; notify run >/dev/null
+msg=$(cat "$TMP/ok.log")
+grep -q "2h 15m online" <<<"$msg" && ok "a route set to carry detail gets the summary as well" || bad "detail delivery: $msg"
+grep -qE "TestKid|a-vpn" <<<"$msg" && bad "the delivered digest named a child or a site" || ok "and it still names no child and no site"
+# A household that forbids detail for the digest wins over any route.
+psql "UPDATE notify_wording SET detail_ok=false WHERE category='weekly-digest'" >/dev/null
+digest "$(psql "SELECT (($LW)::date - 7)::text")" >/dev/null
+: > "$TMP/ok.log"; psql "UPDATE notify_log SET ts = ts - interval '10 minutes'" >/dev/null; notify run >/dev/null
+msg=$(cat "$TMP/ok.log")
+grep -q '"title": "Genkan: last week"' <<<"$msg" && ! grep -q "online" <<<"$msg" \
+  && ok "with detail_ok off for the digest, even a detail route gets only the words" || bad "detail_ok off: $msg"
+psql "UPDATE notify_wording SET detail_ok=true WHERE category='weekly-digest'" >/dev/null
+# The horizon: a digest no route saw within 12 hours is retired, never sent late.
+digest "$(psql "SELECT (($LW)::date - 14)::text")" >/dev/null
+psql "UPDATE alerts SET ts = now() - interval '13 hours' WHERE category='weekly-digest'" >/dev/null
+psql "DELETE FROM notify_routes" >/dev/null
+printf '%s\n' "$OK_URL" | notify add ntfy lateroute >/dev/null
+: > "$TMP/ok.log"; notify run >/dev/null
+[ ! -s "$TMP/ok.log" ] && [ "$(psql "SELECT count(*) FROM notify_sent s JOIN alerts a ON a.id=s.alert_id
+                                       WHERE a.category='weekly-digest' AND s.status='stale'")" -ge 1 ] \
+  && ok "a digest older than 12 hours when a route first sees it is retired, not sent" || bad "horizon: $(cat "$TMP/ok.log")"
+# The same digest over a webhook: a small JSON shape, and still no names.
+psql "DELETE FROM notify_routes" >/dev/null
+printf '%s\n' "$OK_URL" | notify add webhook hookroute --detail >/dev/null
+digest "$(psql "SELECT (($LW)::date - 21)::text")" >/dev/null
+: > "$TMP/ok.log"; notify run >/dev/null
+body=$(python3 -c 'import json,sys; [print(json.loads(l)["body"]) for l in open(sys.argv[1])]' "$TMP/ok.log" 2>/dev/null)
+python3 -c 'import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d["category"]=="weekly-digest" and d["source"]=="genkan" else 1)' "$body" 2>/dev/null \
+  && ! grep -qE "TestKid|a-vpn" <<<"$body" && ok "a webhook route gets it as JSON, category weekly-digest, no names" || bad "webhook: $body"
+# Shipped switched off.
+[ -f "$R/config/systemd-network/kids-weekly-digest.timer" ] && grep -q 'kids-weekly-digest.timer"' "$R/deploy.sh" \
+  && ! grep -v '^[[:space:]]*#' "$R/deploy.sh" | grep -q "enable --now kids-weekly-digest" \
+  && ok "deploy.sh installs the weekly digest timer and does not enable it" || bad "the digest timer is not shipped disabled"
+
+echo
 echo "Only the routes that are built can be created"
 notify add email mum-email --target "$OK_URL" 2>&1 | grep -q 'not built yet' \
   && ok "an email route is refused with a reason, not created and left silently broken" \
@@ -253,6 +342,42 @@ notify add ntfy evil2 --target "http://x.example/\$(id)" 2>&1 | grep -q 'charact
   && ok "a target with shell characters in it is refused" || bad "a target with shell characters was accepted"
 notify set freshroute --quiet '9pm-7am' 2>&1 | grep -q '21:30-07:00' \
   && ok "quiet hours must be a time of day" || bad "nonsense quiet hours were accepted"
+
+echo
+echo "A command route: a program a parent put in the commands folder"
+# The folder genkan-notify will run programs from, and a program that writes
+# down what it was given. In the suite the folder is in $TMP; on a box it is
+# /etc/genkan/notify.d, owned by root.
+CD="$TMP/notify.d"; mkdir -p "$CD"; chmod 755 "$CD"
+cat > "$CD/texter" <<EOS
+#!/bin/sh
+printf 'title=%s|body=%s|sev=%s|args=%s|path=%s\n' "\$N_TITLE" "\$N_BODY" "\$N_SEVERITY" "\$#" "\$PATH" >> "$TMP/texter.log"
+EOS
+chmod 700 "$CD/texter"
+cmdn(){ GENKAN_NOTIFY_COMMAND_DIR="$CD" notify "$@"; }
+cmdn add command texts --target "$CD/texter" --severity warn >/dev/null 2>&1
+[ "$(psql "SELECT count(*) FROM notify_routes WHERE name='texts' AND kind='command'")" = 1 ] \
+  && ok "a command route can be added from the command line" || bad "the command route was not added"
+cmdn test texts >/dev/null 2>&1
+grep -q '^title=Genkan: this is a test|body=.*|sev=.*|args=0|path=/usr/local/bin:/usr/bin:/bin$' "$TMP/texter.log" \
+  && ok "the program gets the message in its environment, nothing on its command line, a clean PATH" \
+  || bad "the program was not run as expected: $(cat "$TMP/texter.log" 2>/dev/null | head -2)"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/elsewhere"; chmod 700 "$TMP/elsewhere"
+cmdn add command stray --target "$TMP/elsewhere" 2>&1 | grep -q "must be in" \
+  && ok "a program outside the commands folder is refused" || bad "a program outside the folder was accepted"
+ln -sf "$CD/texter" "$CD/linked"
+cmdn add command linky --target "$CD/linked" 2>&1 | grep -q "links are not allowed" \
+  && ok "a link is refused, even inside the folder" || bad "a symlinked program was accepted"
+cp "$CD/texter" "$CD/loose"; chmod 777 "$CD/loose"
+cmdn add command loose --target "$CD/loose" 2>&1 | grep -q "writable by its group or by anyone" \
+  && ok "a program anyone could edit is refused" || bad "a world-writable program was accepted"
+chmod 777 "$CD/texter"; : > "$TMP/texter.log"
+r=$(cmdn test texts 2>&1)
+[ ! -s "$TMP/texter.log" ] && ok "and a program that becomes writable after it was added is refused at send time" \
+  || bad "a program made world-writable after adding still ran: $r"
+chmod 700 "$CD/texter"
+notify add command nodir --target /bin/sh 2>&1 | grep -qE "must be in|does not exist" \
+  && ok "with the default folder, /bin/sh cannot be a route" || bad "/bin/sh was accepted as a route"
 
 echo
 echo "passed $pass, failed $fail"

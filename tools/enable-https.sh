@@ -22,7 +22,16 @@ PORT="${PORT:-8899}"
 # with a perfectly valid certificate, which is a confusing failure.
 DASH_ADDR="$(ss -lntH "sport = :$PORT" 2>/dev/null | awk '{print $4}' | head -1)"
 DASH_ADDR="${DASH_ADDR:-127.0.0.1:$PORT}"
-TLS_PORT="${TLS_PORT:-8443}"
+TLS_PORT="${TLS_PORT:-8444}"
+# Listen on the tailnet address only. Without a bind, Caddy listens on every
+# interface, and until 2026-10-16 the only thing keeping the HTTPS port off the house
+# LAN, and off the kids' wifi whenever this box had a card joined to it, was
+# the host firewall. A child's device on the same wifi reaches the box
+# directly, never through the gateway, and the dashboard behind it can
+# grant unlimited time.
+TS_IP="${TS_IP:-$(tailscale ip -4 2>/dev/null | head -1)}"
+[[ "$TS_IP" =~ ^100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] \
+  || { echo "Could not find this machine's tailnet address (tailscale ip -4). Is Tailscale up?"; exit 1; }
 
 echo "Requesting a certificate for $NAME ..."
 # Owned by the invoking user: the Caddy front end runs as that user and needs
@@ -46,13 +55,14 @@ sudo chmod 0640 "$CERTDIR/genkan.key" 2>/dev/null || true
 CADDYFILE="$CERTDIR/Caddyfile"
 cat > "$CADDYFILE" <<CADDY
 # Terminates HTTPS for the Genkan dashboard using the tailnet certificate,
-# and proxies to the dashboard on loopback. The dashboard itself stays bound
-# to 127.0.0.1, so this is the only way in and it is tailnet only.
+# and proxies to the dashboard. It listens on the tailnet address and nowhere
+# else, so a device on the house LAN or the kids' wifi has no HTTPS port to reach.
 {
 	admin off
 	auto_https off
 }
 https://$NAME:$TLS_PORT {
+	bind $TS_IP
 	tls $CERTDIR/genkan.crt $CERTDIR/genkan.key
 	reverse_proxy $DASH_ADDR
 }

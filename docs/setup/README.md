@@ -77,9 +77,12 @@ one:
       -v genkan-pgdata:/var/lib/postgresql/data \
       postgres:16
 
-Then create the database and app role, set both URLs in `secrets.env`, and
-load the schema in order. The exact files and order are in
-[../DATABASE.md](../DATABASE.md). Your agent can do all of this.
+Then create the database and the `kids_app` role with a password, set both
+URLs in `secrets.env` (`KIDS_DB_URL` for the host, `KIDS_DB_URL_DOCKER` for the
+containers), and load the schema with `config/db/load.sh kids_network`, which
+holds the real order and runs `grants.sql` last.
+[../DATABASE.md](../DATABASE.md) explains the order. Your agent can do all of
+this.
 
 ### Deploy and prove
 
@@ -88,7 +91,11 @@ From the repo root, once `config.env` and `secrets.env` exist:
     sudo ./deploy.sh                # validates, builds, installs, starts
     docker logs -f genkan-gw        # watch for the segment guard verdict
     genkan allow-status             # safety net populated?
-    sudo test/container-test.sh     # full packet-level proof, 26 checks
+    sudo test/container-test.sh     # full packet-level proof, 36 checks
+
+`deploy.sh` does not start the parent dashboard: where it listens is yours to
+decide. [../OPERATIONS.md](../OPERATIONS.md) has the unit to install, and
+`tools/enable-https.sh` puts a real certificate in front of it.
 
 The segment guard matters: on every appearance of `kids0` the gateway
 listens on the wire first. If it hears another DHCP server or traffic from

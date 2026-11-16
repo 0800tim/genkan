@@ -77,14 +77,14 @@ gateway.
 
 ```bash
 sudo test/firewall-test.sh      # 46 checks, the firewall
-sudo test/container-test.sh     # 26 checks, the isolation
+sudo test/container-test.sh     # 37 checks, the isolation
 sudo test/roles-test.sh         # 108 checks, who may do what
 sudo test/release-test.sh       # 42 checks, upgrade and rollback still work
 sudo test/iot-policy-test.sh    # 39 checks, the household gadgets
 test/schema-test.sh             # 88 checks, a fresh install loads
 test/db-role-test.sh            # 77 checks, the CLI cannot leave the database
 test/schedule-test.sh           # 57 checks, bedtimes and who may lift a block
-test/notify-test.sh             # 41 checks, what a lock screen may say
+test/notify-test.sh             # 57 checks, what a lock screen may say
 test/package-test.sh            # 31 checks, a community module cannot bite
 test/alerts-test.sh             # 15 checks, the safety alert path runs
 test/tor-test.sh                # 25 checks, the relay list reaches the firewall

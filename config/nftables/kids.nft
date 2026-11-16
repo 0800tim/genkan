@@ -14,6 +14,11 @@
 #    keeps DHCP + DNS + the captive portal, and keeps @kids_allow (help lines),
 #    so "off" means "explained and still safe", never "device falls off the net"
 #  - all DNS is forced through the Genkan box (no DoH/DoT bypass)
+#  - private space (host, containers, LAN, tailnet) starts a
+#    conversation INTO the island ............................ BLOCKED,
+#    with one exception a parent switches on per camera: the camera hub on
+#    the Genkan box's own host may open TCP 554 (RTSP) and 2020 (ONVIF) to a
+#    named camera, and only those connections' replies come back out
 #
 # Validate before installing:  nft -c -f config/nftables/kids.nft
 # Loaded at boot via /etc/nftables.conf include of /etc/nftables.d/.
@@ -54,6 +59,42 @@ table inet kids {
     # Populated by `kidnet allow-sync` (deploy + hourly timer), NOT by hand.
     set kids_allow { type ipv4_addr; }
 
+    # The camera hub (DECISIONS.md, "A camera hub on the host", 2026-11-16).
+    # hub_src is the ONE address a hub may connect from: the host's end of the
+    # gateway's uplink, which the gateway reads off its own default route, so
+    # it is never typed in and never a range. hub_cams is every smart device a
+    # parent has marked reachable_from_hub, from the hub_camera_ips view: only
+    # active iot devices with a reserved address can be in it. Both are filled
+    # by the gateway's reconcile loop; empty, the rules below match nothing.
+    set hub_src  { type ipv4_addr; }
+    set hub_cams { type ipv4_addr; }
+    # One element per camera the hub has opened a connection to, counting them.
+    set hub_seen { type ipv4_addr; flags dynamic; counter; size 256; }
+    # The camera watch. Capped at 4096 entries each, so a scan cannot grow
+    # them without bound (a full set simply stops recording new entries).
+    # Recorded, never a verdict: the rules that write these
+    # change nothing about what passes. The gateway reads them every pass and
+    # raises a 'camera' alert for anything new in the first two.
+    #   cam_probe   something other than the hub's RTSP/ONVIF reached for a
+    #               named camera through the gateway: source . camera . port
+    #   cam_inward  a named camera tried to start a conversation with private
+    #               space (this host, the house LAN, the tailnet): the classic
+    #               sign of a camera somebody else is now running
+    #   cam_out     where each named camera talks out to, for `genkan iot show`
+    set cam_probe  { type ipv4_addr . ipv4_addr . inet_service; flags dynamic, timeout; timeout 1d; counter; size 4096; }
+    set cam_inward { type ipv4_addr . ipv4_addr . inet_service; flags dynamic, timeout; timeout 1d; counter; size 4096; }
+    #   cam_p2p     a named camera's UDP to a high port inside the house: what a
+    #               vendor app does to reach the camera directly from a phone
+    #               (seen 2026-11-17: the Tapo app on a parent's phone on the
+    #               house wifi; the vendor's cloud hands the camera the phone's
+    #               own address, so the phone's side never crosses the gateway
+    #               and there is no reply to learn from). Still refused;
+    #               alerted only when one camera reaches more than three
+    #               different machines this way in a day (gateway/entrypoint.sh,
+    #               camera_watch), which no app does and a scan would.
+    set cam_p2p    { type ipv4_addr . ipv4_addr . inet_service; flags dynamic, timeout; timeout 1d; counter; size 4096; }
+    set cam_out    { type ipv4_addr . ipv4_addr . inet_service; flags dynamic, timeout; timeout 7d; counter; size 4096; }
+
     # Per-category destination IP sets, filled from category_ips (learned from
     # DNS answers). The counters below measure bytes each category pulls, so
     # the meter can tell active use from idle.
@@ -81,6 +122,12 @@ table inet kids {
     set gaming_dev   { type ipv4_addr; flags dynamic; counter; }
     set video_dev    { type ipv4_addr; flags dynamic; counter; }
     set download_dev { type ipv4_addr; flags dynamic; counter; }
+    # Everything a device moves, both directions, except content delivery.
+    # genkan-meter reads and resets it each minute, and a whole-internet minute
+    # is charged only when this passed GENERAL_ACTIVE_BYTES. Until 2026-09-24
+    # a minute was charged whenever the device answered on the wifi, so an
+    # iPad left idle on the couch spent a child's whole day in three hours.
+    set any_dev      { type ipv4_addr; flags dynamic; counter; }
 
     # ---- The slow lane ------------------------------------------------------
     # Island sources whose <category> has been put in the slow lane. A device in
@@ -151,6 +198,30 @@ table inet kids {
         iifname $KIDS_IF ip daddr $KIDS_GW tcp dport $SPEEDTEST_PORT accept
         iifname $KIDS_IF ip daddr $KIDS_GW icmp type echo-request accept
 
+        # SAY NO OUT LOUD ON 443, DO NOT GO SILENT.
+        #
+        # A blocked device has every name rewritten to this address, which is
+        # what makes the portal appear when a child opens a site. HTTP lands on
+        # the portal above. HTTPS has nowhere to land: we cannot serve a
+        # certificate for someone else's domain, so nothing listens on 443.
+        #
+        # Falling through to the drop below meant the browser got SILENCE. It
+        # then retransmits the SYN for about two minutes before giving up, and a
+        # Chromebook opens dozens of background HTTPS connections at once
+        # (sync, updates, gstatic, googleapis), so every socket it owns sat
+        # stalled and the portal page itself took MINUTES to appear. A child
+        # sitting a quiz was the one who paid for it (2026-09-05).
+        #
+        # A reset costs the same as a drop and refuses just as completely. The
+        # browser learns instantly, gives up on that name, and the captive
+        # portal detection on the device fires straight away instead of timing
+        # out. This is what a captive portal is supposed to do.
+        iifname $KIDS_IF ip daddr $KIDS_GW tcp dport 443 counter reject with tcp reset
+        # And the same for QUIC, which Chrome tries FIRST on almost every
+        # request. Unanswered, it waits before falling back to TCP, so a silent
+        # drop here delayed even the requests that would have worked.
+        iifname $KIDS_IF ip daddr $KIDS_GW udp dport 443 counter reject
+
         iifname $KIDS_IF drop                              # NOTHING else on the Genkan box (no SSH, no dashboard)
     }
 
@@ -161,7 +232,14 @@ table inet kids {
         type filter hook forward priority 10; policy accept;
         iifname $KIDS_IF ip daddr @gaming_ips   update @gaming_dev   { ip saddr }
         iifname $KIDS_IF ip daddr @video_ips    update @video_dev    { ip saddr }
+        # Video is what comes DOWN. Counting only what a device sends up saw
+        # the acknowledgements, about 190 to 270 KB a minute of YouTube, under
+        # a 250 KB line: the video budget charged 2 minutes when the YouTube
+        # meter saw 42 (2026-09-26). Gaming stays upload-only on purpose.
+        oifname $KIDS_IF ip saddr @video_ips    update @video_dev    { ip daddr }
         iifname $KIDS_IF ip daddr @download_ips update @download_dev { ip saddr }
+        iifname $KIDS_IF ip daddr != @download_ips update @any_dev { ip saddr }
+        oifname $KIDS_IF ip saddr != @download_ips update @any_dev { ip daddr }
     }
 
     # ---- The slow lane ------------------------------------------------------
@@ -229,11 +307,62 @@ table inet kids {
     # <<< slow lane rules
     }
 
+    # The camera watch's notebook (DECISIONS.md, "A camera hub on the host").
+    # A chain of its own at priority -10, ahead of the household IoT policy
+    # (-5) and this file's forward chain (0), because both of those drop the
+    # very packets it exists to write down: in IoT enforce mode a probe of a
+    # camera never reached a rule placed further down. It only records. It has
+    # no verdict, so nothing passes or fails because of it.
+    chain camwatch {
+        type filter hook forward priority -10; policy accept;
+        # The hub's own RTSP and ONVIF are not news.
+        iifname != $KIDS_IF ip saddr @hub_src ip daddr @hub_cams tcp dport { 554, 2020 } return
+        # Anything else reaching for a named camera through the gateway.
+        iifname != $KIDS_IF oifname $KIDS_IF ip daddr @hub_cams ct state new meta l4proto { tcp, udp } update @cam_probe { ip saddr . ip daddr . th dport }
+        # A named camera starting anything towards private space: the host,
+        # the house LAN, the tailnet.
+        # UDP to a high port is an app's peer-to-peer attempt (cam_p2p); TCP, or
+        # UDP to a low service port, is the camera knocking on doors (cam_inward).
+        iifname $KIDS_IF ip saddr @hub_cams ip daddr $PRIVATE ct state new udp dport >= 1024 update @cam_p2p { ip saddr . ip daddr . udp dport }
+        iifname $KIDS_IF ip saddr @hub_cams ip daddr $PRIVATE ct state new udp dport < 1024 update @cam_inward { ip saddr . ip daddr . udp dport }
+        iifname $KIDS_IF ip saddr @hub_cams ip daddr $PRIVATE ct state new meta l4proto tcp update @cam_inward { ip saddr . ip daddr . tcp dport }
+        # And where it talks out to, for a parent to read.
+        iifname $KIDS_IF ip saddr @hub_cams ip daddr != $PRIVATE ct state new meta l4proto { tcp, udp } update @cam_out { ip saddr . ip daddr . th dport }
+    }
+
     chain forward {                    # traffic FROM the island THROUGH the Genkan box
         type filter hook forward priority filter; policy accept;
 
+        # The camera hub's replies, and nothing else from the island to private
+        # space. This is the one rule above isolation, so it is as narrow as
+        # nft allows: a REPLY (conntrack only has one for a connection that
+        # was accepted in the other direction, which the hub rule below is the
+        # only way to get), from a named camera's RTSP or ONVIF port, to the
+        # hub's own address. A camera starting anything towards the host, the
+        # tailnet or the house is an ORIGINAL-direction packet and still meets
+        # the drop underneath.
+        iifname $KIDS_IF ct direction reply ip saddr @hub_cams ip daddr @hub_src tcp sport { 554, 2020 } accept
+
         # Isolation is absolute and comes first: nothing below can grant it away.
         iifname $KIDS_IF ip daddr $PRIVATE drop
+
+
+        # Into the island. The hub may open RTSP and ONVIF to a named camera,
+        # and each new connection is counted per camera in @hub_seen, which
+        # the gateway writes to its log every pass. (Not an nft `log` rule:
+        # the kernel ignores those from a container's namespace unless the
+        # host sets net.netfilter.nf_log_all_netns, and that is host-wide.)
+        # Nothing else in private space (this host, the containers beside
+        # the gateway, the house LAN, the tailnet) may start a conversation
+        # into the island. Before 2026-11-16 the policy accept let those
+        # packets in and only the replies died, which still let a datagram
+        # through one way. The public internet is left to NAT and to the
+        # household IoT policy, which is where a parent's deliberately
+        # published device (inbound_from_wan) is decided.
+        iifname != $KIDS_IF oifname $KIDS_IF ip saddr @hub_src ip daddr @hub_cams tcp dport { 554, 2020 } ct state new update @hub_seen { ip daddr } accept
+        # Not only new: an invalid or untracked packet from private space is
+        # dropped too, or a forged mid-conversation datagram still lands.
+        iifname != $KIDS_IF oifname $KIDS_IF ip saddr $PRIVATE ct state != { established, related } drop
 
         iifname $KIDS_IF tcp dport 853 reject              # kill DNS-over-TLS
         iifname $KIDS_IF ip daddr @doh_block tcp dport 443 reject with tcp reset  # kill known DoH
@@ -322,5 +451,11 @@ table inet kids {
         # container that is eth0 (whatever Docker names it); naming no
         # interface keeps this file identical across homes and test rigs.
         ip saddr $KIDS_NET oifname != $KIDS_IF masquerade
+        # The camera hub's connections reach a camera as coming from the
+        # gateway's own island address. A Tapo ignores a caller from outside
+        # its own subnet (found on the first live run, 2026-11-17: SYNs out,
+        # nothing back). The reply is un-NATed before the forward chain, so
+        # it still meets the narrow reply rule there, addressed to the hub.
+        oifname $KIDS_IF ip saddr @hub_src ip daddr @hub_cams tcp dport { 554, 2020 } masquerade
     }
 }

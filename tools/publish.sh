@@ -15,7 +15,17 @@ SRC="$(cd "$(dirname "$0")/.." && pwd)"
 # scan passed, but a tool whose only safe use is the one you meant is a badly
 # designed tool. Checking must never publish.
 DRY=0
-case "${1:-}" in --check|-n|--dry-run) DRY=1; shift;; esac
+# Any other flag is refused rather than taken as the commit message. On
+# 2026-10-15 an agent ran `publish.sh --help` expecting usage, and got the
+# export and the scan, on its way to a push; only a closed pipe stopped it.
+case "${1:-}" in
+  --check|-n|--dry-run) DRY=1; shift;;
+  -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+             echo; echo "usage: tools/publish.sh --check            scan only, publish nothing"
+             echo "       tools/publish.sh [commit message]   scan, then commit and PUSH"; exit 0;;
+  -*) echo "publish.sh: unknown option '$1'. Nothing was exported or published."
+      echo "Use --check to scan without publishing, or --help."; exit 2;;
+esac
 
 # config.env first: it is where GENKAN_PUBLIC_DIR and GENKAN_AUTHOR live, and
 # demanding the variable before reading the file only worked when a caller
@@ -65,10 +75,16 @@ AUTHOR="${GENKAN_AUTHOR:-}"
 # The author's own row is excluded here because the placement check below
 # covers it properly. Matched on any word of AUTHOR, since the household row
 # is usually a first name while the LICENSE carries the full one.
-NAMES=$(docker exec -i postgres psql -U "${GENKAN_DB_ROLE:-kids_agent}" -d kids_network -tAc \
+# GENKAN_DB and PG_CONTAINER as every other script reads them, so
+# test/publish-test.sh can point this at a database of invented people; a
+# household sets neither and gets kids_network. The author's quotes are
+# doubled: an O'Brien used to break the query, and a scan that cannot read the
+# names refuses, so that author could never publish at all.
+AUTHOR_SQL="${AUTHOR:-__none__}"; AUTHOR_SQL="${AUTHOR_SQL//\'/\'\'}"
+NAMES=$(docker exec -i "${PG_CONTAINER:-postgres}" psql -U "${GENKAN_DB_ROLE:-kids_agent}" -d "${GENKAN_DB:-kids_network}" -tAc \
   "SELECT string_agg(name,'|') FROM children
     WHERE name !~ '^guest-'
-      AND NOT (lower(name) = ANY (string_to_array(lower('${AUTHOR:-__none__}'), ' ')))" 2>/dev/null)
+      AND NOT (lower(name) = ANY (string_to_array(lower('$AUTHOR_SQL'), ' ')))" 2>/dev/null </dev/null)
 if [ -z "${NAMES:-}" ]; then
   printf '  \033[31mLEAK\033[0m  %-22s %s\n' "real people's names" \
     "COULD NOT CHECK: the database did not answer. Refusing rather than guessing."; fail=1
@@ -90,23 +106,34 @@ for f in secrets.env config.env; do
   [ -f "$PUB/$f" ] && { printf '  \033[31mLEAK\033[0m  %-22s\n' "$f"; fail=1; } || printf '  ok    %-22s absent\n' "$f"
 done
 
-if [ "$fail" != 0 ]; then
-  echo; echo "REFUSING TO PUBLISH. Fix the above, then run again."; exit 1
-fi
 # grep -I skips binary files, so every check above is blind to an image. A
 # screenshot of the dashboard is the single most likely way a child's name, a
 # MAC and a private address leave this house at once, so binaries are refused
 # outright rather than scanned. Add one deliberately and you add it here too.
+# The exceptions are by path AND checksum: the app icons were looked at by eye
+# (the logo, rendered from dashboard/icons/genkan.svg, no text chunks), and a
+# changed icon is a new image that has not been, so it is refused again.
+ALLOW_BIN="dashboard/icons/genkan-192.png b91478d74d232d20a5dda39bb9ee014c093b06c05e2896a39e19850c4fb7b049
+dashboard/icons/genkan-512.png e33d416c990990976a34815ff0051535e766d10bdc2059cabd79f2f999fd8845"
 BIN=$(find "$PUB" -path "$PUB/.git" -prune -o -type f -print 2>/dev/null \
       | while read -r f; do case "$(file -b --mime-type "$f" 2>/dev/null)" in
           text/*|inode/x-empty|application/json|application/xml|application/javascript|image/svg+xml) ;;
-          *) echo "$f";; esac; done | head -5)
+          *) grep -qxF "${f#"$PUB"/} $(sha256sum < "$f" | cut -d' ' -f1)" <<<"$ALLOW_BIN" \
+               || echo "$f";; esac; done | head -5)
 if [ -n "$BIN" ]; then
   printf '  \033[31mLEAK\033[0m  %-22s %s\n' "binary files present" \
     "$(echo "$BIN" | sed "s|$PUB/||" | tr '\n' ' ')"
   echo "        Binaries are never scanned for private data. Remove them or add an exception here."
   fail=1
 else printf '  ok    %-22s\n' "no unscannable binaries"; fi
+
+# After EVERY check, the binaries included. This used to sit above the binary
+# check, which set fail=1 and printed LEAK for a screenshot and then went on
+# to "Clean" and the push: the one leak its own comment calls the most likely
+# was reported and published anyway. test/publish-test.sh holds it here.
+if [ "$fail" != 0 ]; then
+  echo; echo "REFUSING TO PUBLISH. Fix the above, then run again."; exit 1
+fi
 
 if [ "$DRY" = 1 ]; then
   echo; echo "Clean. Nothing was published: this was --check."

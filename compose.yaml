@@ -34,7 +34,7 @@ services:
       - "127.0.0.1:8853:3000"
 
   portal:
-    image: node:22-slim
+    image: node:24-slim
     container_name: genkan-portal
     network_mode: "service:gateway"
     depends_on: [gateway]
@@ -46,7 +46,17 @@ services:
       PORT: 80
       QUIZ_DIR: /quizzes
       IN_CONTAINER: 1
-    env_file: [secrets.env]
+      # The portal is the one service the children's devices talk to, so its
+      # environment is an allow-list: portal.env, which deploy.sh writes from
+      # secrets.env with only KIDS_DB_URL_DOCKER, KIDS_PORTAL_DB_URL_DOCKER and
+      # PORTAL_PREVIEW_TOKEN in it. Until 2026-10-16 it was handed all of
+      # secrets.env, the AdGuard admin password and the dashboard's token
+      # included, and AdGuard's admin API is on 127.0.0.1:3000 in the
+      # namespace it shares. Optional, so a missing file can never stop the
+      # gateway or anything else from starting.
+    env_file:
+      - path: portal.env
+        required: false
     volumes:
       - ./dashboard:/app:ro
       - ./portal/quizzes:/quizzes:ro
@@ -57,7 +67,7 @@ services:
   # VPN and no account. It measures the wifi leg and the internet leg
   # separately, which is the only way a parent can tell which one is slow.
   speedtest:
-    image: node:22-slim
+    image: node:24-slim
     container_name: genkan-speedtest
     network_mode: "service:gateway"
     depends_on: [gateway]
@@ -84,7 +94,17 @@ services:
     volumes:
       # Seed-copy, never bind-mount the repo file: AdGuard rewrites its
       # config at runtime (and strips comments), which would dirty the repo.
-      - ./config/adguard/AdGuardHome.yaml:/seed/AdGuardHome.yaml:ro
+      # The seed is the GITIGNORED copy with the admin password's hash in it,
+      # written by config/adguard/seed.sh (deploy.sh runs it); the tracked
+      # AdGuardHome.yaml is only the template. create_host_path: false, so a
+      # box that has not run deploy.sh fails to start AdGuard with a clear
+      # message instead of docker quietly making a directory of that name.
+      - type: bind
+        source: ./config/adguard/AdGuardHome.yaml.local
+        target: /seed/AdGuardHome.yaml
+        read_only: true
+        bind:
+          create_host_path: false
       - adguard-conf:/opt/adguardhome/conf
       - adguard-work:/opt/adguardhome/work
     entrypoint: ["/bin/sh","-c",

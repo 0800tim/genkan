@@ -27,7 +27,9 @@
 // DASH_TOKEN are untouched.
 import { createServer, request as httpRequest } from "node:http";
 import { execFile } from "node:child_process";
+import { gzipSync } from "node:zlib";
 import pg from "pg";
+import { demoPostLimiter } from "./demo-limit.mjs";
 import { analytics, digest, kidDetail, GOAL_METRICS } from "./analytics.mjs";
 import { shell as pageShell, tonight, trends, devices as devicesView, week as weekView, kid as kidView } from "./views.mjs";
 import { systemPage } from "./views.mjs";
@@ -36,12 +38,17 @@ import { LiveWire } from "./live.mjs";
 import { SysMonitor } from "./sysmon.mjs";
 import { householdApi } from "./household.mjs";
 import { notifyData, notifyPage, notifyApi } from "./notify.mjs";
-import { earnData, earnPage, taskApi, quizApi, bankApi, earnSettingsApi, boardApi, decideClaim } from "./earn.mjs";
+import { earnData, earnPage, taskApi, quizApi, bankApi, bankImportApi, earnSettingsApi, boardApi, decideClaim } from "./earn.mjs";
 import { scheduleData, scheduleApi } from "./schedule.mjs";
 import { analyticsPage, analyticsApi } from "./analytics-page.mjs";
 import { settingsPage, settingsApi } from "./settings.mjs";
 import { kidInsights, kidApi } from "./kid-insights.mjs";
+import { startRecorder, serveRecording, serveThumb } from "./recorder.mjs";
+import { recordingsPage } from "./playback.mjs";
+import { camerasPage, cameraApi, cameraMedia, cameraSettingsPage, cameraSettingsApi, cameraWsUpgrade, startMotionWatch } from "./cameras.mjs";
+import { pushStatic, pushApi, pushCard } from "./push.mjs";
 import { dirname, join } from "node:path";
+import { hostname } from "node:os";
 import { versionFooter } from "./version.mjs";
 
 // Every page carries the same quiet line at the bottom: what version this
@@ -99,9 +106,11 @@ const wire = new LiveWire(q, m => console.log(m));
 // it is a second stream rather than more fields on the live one.
 const sysmon = new SysMonitor().start();
 
-const readJson = async req => {
+// 64 kB is plenty for every control. The one exception is a whole quiz bank
+// (/api/bank-import), which passes its own, larger, limit.
+const readJson = async (req, limit = 64000) => {
   let b = "";
-  req.on("data", c => { b += c; if (b.length > 64000) req.destroy(); });
+  req.on("data", c => { b += c; if (b.length > limit) req.destroy(); });
   await new Promise(r => { req.on("end", r); req.on("close", r); });
   try { return JSON.parse(b || "{}"); } catch { return {}; }
 };
@@ -189,11 +198,36 @@ async function state() {
   const slow = await q(`SELECT c.name kid, s.category, s.set_by
                           FROM slow_lane_children s JOIN children c ON c.id=s.child_id`)
                  .catch(() => []);
-  return { children, devices, alerts, alertsAck, cats, slow, events, times, claims, people, household, bedtimes,
+  // Goals a child has suggested from /me and a parent has not yet answered.
+  // Caught for the same reason: a database without schema-goals.sql's
+  // goal_proposals still has a working Home page.
+  const goalProps = await q(`SELECT gp.id, c.name kid, gp.metric, gp.direction, gp.target_min, gp.note, gp.via,
+                                    g.direction cur_direction, g.target_min cur_target
+                               FROM goal_proposals gp JOIN children c ON c.id=gp.child_id
+                               LEFT JOIN goals g ON g.child_id=gp.child_id AND g.metric=gp.metric AND g.active
+                              WHERE gp.status='pending' ORDER BY gp.ts`).catch(() => []);
+  return { children, devices, alerts, alertsAck, cats, slow, events, times, claims, goalProps, people, household, bedtimes,
            house: house[0] || { is_off: false, minutes_left: 0, devices_caught: 0 } }
 }
 
 const authed = req => !DASH_TOKEN || (req.headers["x-dash-token"] === DASH_TOKEN);
+// The public demo's budget of POSTs per visitor: dashboard/demo-limit.mjs.
+// Made only in demo mode, so at home there is no limiter and the header it
+// reads is never looked at.
+const demoLimit = DEMO ? demoPostLimiter() : null;
+// A POST sent by some other web site the parent happens to have open. Without
+// DASH_TOKEN the tailnet is the only perimeter, and a browser on the tailnet
+// will carry a cross-site form or text/plain fetch to this port without asking
+// anybody: readJson parses the body whatever its content type says. Browsers
+// send Origin on every cross-site POST, and Sec-Fetch-Site where they support
+// it; the dashboard's own pages send their own origin. The CLI, curl and the
+// tests send neither, so they are unaffected.
+const crossSite = req => {
+  if (req.headers["sec-fetch-site"] === "cross-site") return true;
+  const o = req.headers.origin;
+  if (!o) return false;
+  try { return new URL(o).host !== req.headers.host; } catch { return true; }
+};
 
 // A slim bar linking back into the dashboard, injected into the speed test's
 // own page. Deliberately inline: the speed test is served from another
@@ -226,6 +260,17 @@ const resolveSpeedHost = () => new Promise(res => {
     "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"], { timeout: 5000 },
     (e, so) => { speedHost = e ? "" : String(so).trim().split(/\s+/)[0] || ""; res(speedHost); });
 });
+// When the speed test cannot be reached, the parent still gets a page of the
+// dashboard: its nav (the way back), a language and a phone-width layout. It
+// used to be a bare page with no way back, or plain text when the gateway was
+// down (found while writing test/e2e-test.sh, 2026-10-17).
+function speedDown(res, headline, detailHtml) {
+  res.writeHead(502, { "content-type": "text/html; charset=utf-8" });
+  res.end('<!doctype html><html lang="en-NZ"><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width,initial-scale=1"><title>Speed test</title>'
+    + `<body style="margin:0;font:16px/1.6 system-ui;background:#14161f;color:#ece4d6">${SPEED_NAV}`
+    + `<main style="padding:24px 20px;max-width:36em"><h1>${headline}</h1><p>${detailHtml}</p></main>`);
+}
 async function proxySpeed(req, res) {
   if (DEMO) {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -241,8 +286,8 @@ async function proxySpeed(req, res) {
   // buffering it would defeat the measurement and the memory budget alike.
   const path = req.url.replace(/^\/speed/, "") || "/";
   const host = await resolveSpeedHost();
-  if (!host) { res.writeHead(502, { "content-type": "text/plain" });
-    res.end("The gateway is not running, so there is nothing to measure."); return; }
+  if (!host) { speedDown(res, "The gateway is not running, so there is nothing to measure.",
+    "Start it, then try again. <code>genkan-health</code> says what is wrong."); return; }
   const up = httpRequest({ host, port: SPEED_PORT, path, method: req.method,
                            headers: { ...req.headers, host: `${host}:${SPEED_PORT}` } },
     r => {
@@ -277,18 +322,41 @@ async function proxySpeed(req, res) {
   up.on("error", e => {
     speedHost = process.env.SPEEDTEST_HOST || "";   // it moved: look it up again next time
     if (res.headersSent) { res.destroy(); return; }
-    res.writeHead(502, { "content-type": "text/html; charset=utf-8" });
-    res.end('<!doctype html><meta charset="utf-8"><title>Speed test</title>'
-      + '<body style="font:16px/1.6 system-ui;padding:40px;max-width:36em">'
-      + '<h1>The speed test is not answering</h1><p>It runs inside the gateway '
-      + 'container. Check that <code>genkan-speedtest</code> is up.</p><p><small>'
-      + String(e.message || e).replace(/[<>&]/g, "") + '</small></p>');
+    speedDown(res, "The speed test is not answering", "It runs inside the gateway container. Check that "
+      + "<code>genkan-speedtest</code> is up.</p><p><small>" + String(e.message || e).replace(/[<>&]/g, "") + "</small>");
   });
   req.pipe(up);
 }
 
+// The names this dashboard answers to. A web page open anywhere on the
+// tailnet can point a hostname of its own at this box (DNS rebinding) and then
+// read every page here as if it were its own: the children's activity and,
+// since the camera hub, the cameras. Browsers send the name they used in Host,
+// so anything not on this list is refused. On it: the bound address, loopback,
+// this machine's own name, any tailnet *.ts.net name (nobody outside the
+// tailnet can point one of those at this box), and DASH_HOSTS, a comma list
+// for anything else (a name in front of it, say). The public demo is meant to
+// be read by anyone, so it is not checked.
+const ALLOWED_HOSTS = new Set([BIND, "127.0.0.1", "localhost", "[::1]", hostname().toLowerCase(),
+  ...String(process.env.DASH_HOSTS || "").split(",").map(h => h.trim().toLowerCase()).filter(Boolean)]);
+export function hostAllowed(host) {
+  const h = String(host || "").toLowerCase().replace(/:\d+$/, "");
+  if (!h) return true;   // HTTP/1.0 and the odd local tool send none; a browser always does
+  return ALLOWED_HOSTS.has(h) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$/.test(h);
+}
+
 const server = createServer(async (req, res) => {
   try {
+    if (!DEMO && !hostAllowed(req.headers.host)) {
+      res.writeHead(421, { "content-type": "text/plain; charset=utf-8" });
+      res.end("This dashboard does not answer to that name. If you reached it through a name of your own, add it to DASH_HOSTS.\n");
+      return;
+    }
+    if (demoLimit && req.method === "POST" && !demoLimit.allowed(req)) {
+      res.writeHead(429, { "content-type": "application/json", "retry-after": String(demoLimit.retryAfterS) });
+      res.end(JSON.stringify({ ok: false, out: "That is a lot of changes to the demo for one visit. It resets every night; try again in a while." }));
+      return;
+    }
     // ---- the speed test -----------------------------------------------
     // It runs inside the gateway's network namespace, because that is the only
     // place that can see the family network. That also means it is only
@@ -299,21 +367,34 @@ const server = createServer(async (req, res) => {
     if (req.url === "/speed" || req.url.startsWith("/speed/")) {
       await proxySpeed(req, res); return;
     }
+    // The dashboard as a phone app: its manifest, service worker and icon.
+    if (req.method === "GET" && pushStatic(req, res)) return;
+    // The camera hub's live view and snapshot (dashboard/cameras.mjs). Streamed
+    // from go2rtc on loopback, never stored. GET, like every page here: the
+    // tailnet is the perimeter for reading, and the controls below are POSTs.
+    {
+      const m = req.method === "GET" && /^\/cameras\/(\d{1,9})\/(live|live-sd|snapshot|thumb)\.(?:mp4|jpg)(?:\?.*)?$/.exec(req.url);
+      if (m) { await cameraMedia(q, req, res, Number(m[1]), m[2]); return; }
+      // A clip the camera recorded on motion (dashboard/recorder.mjs).
+      const rm = req.method === "GET" && /^\/cameras\/(\d{1,9})\/rec\/(\d{8}-\d{6})\.(mp4|jpg)(?:\?.*)?$/.exec(req.url);
+      if (rm) { if (DEMO) { res.writeHead(404); res.end("This is the demo."); return; }
+                if (rm[3] === "jpg") serveThumb(req, res, rm[1], rm[2]); else serveRecording(req, res, rm[1], rm[2]); return; }
+    }
 
-    if (req.method === "POST" && ["/api/claim", "/api/act", "/api/assign", "/api/ack", "/api/goal",
-      "/api/child", "/api/tier", "/api/device", "/api/household", "/api/task", "/api/quiz",
-      "/api/bank", "/api/earnsettings", "/api/board", "/api/schedule", "/api/settings", "/api/kid"].includes(req.url) && !authed(req)) {
+    // Every POST under /api/ is a control, so every one is gated. This used to
+    // be a list of routes, and /api/notify (where alerts are sent) was not on
+    // it, so with DASH_TOKEN set anyone on the tailnet could still redirect a
+    // parent's alerts. A prefix cannot forget a route added later.
+    if (req.method === "POST" && req.url.startsWith("/api/") && (!authed(req) || crossSite(req))) {
       res.writeHead(403, { "content-type": "application/json" }); res.end('{"out":"forbidden"}'); return; }
     if (req.method === "POST" && req.url === "/api/assign") {
-      let b = ""; req.on("data", c => b += c); await new Promise(r => req.on("end", r));
-      const { mac, who, label } = JSON.parse(b || "{}");
+      const { mac, who, label } = await readJson(req);
       if (!/^[0-9a-f:]{17}$/i.test(mac||"") || !/^[A-Za-z0-9_-]{1,32}$/.test(who||"")) { res.writeHead(400).end('{"out":"bad input"}'); return; }
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(await runKidnet(["assign", mac, who, String(label||"device").slice(0,40)]))); return;
     }
     if (req.method === "POST" && req.url === "/api/claim") {
-      let b = ""; req.on("data", c => b += c); await new Promise(r => req.on("end", r));
-      const { id, decision } = JSON.parse(b || "{}");
+      const { id, decision } = await readJson(req);
       if (!Number.isInteger(id) || !["approve", "decline"].includes(decision)) { res.writeHead(400).end('{"out":"bad claim"}'); return; }
       // The decision, the minutes and the unblock all live in earn.mjs now,
       // because the reward can differ per child and the old path looked the
@@ -332,6 +413,18 @@ const server = createServer(async (req, res) => {
     // Both are database only: the banks a parent writes never touch
     // portal/quizzes, which is tracked in git, and neither call goes near the
     // firewall. Same token guard as every other control.
+    // A whole bank written as JSON, in one go (earn.mjs, bankImportApi). The
+    // largest bank shipped is 34 kB; half a megabyte leaves room for a big one
+    // and still stops a body that is not a quiz bank at all.
+    if (req.method === "POST" && req.url === "/api/bank-import") {
+      const body = await readJson(req, 512 * 1024);
+      try { await bankImportApi(q, body, res); }
+      catch (e) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: false, out: `That did not import: ${e.message}` }));
+      }
+      return;
+    }
     if (req.method === "POST" && (req.url === "/api/bank" || req.url === "/api/earnsettings" || req.url === "/api/board")) {
       const body = await readJson(req);
       try {
@@ -359,6 +452,27 @@ const server = createServer(async (req, res) => {
       catch (e) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, out: e.message })); }
       return;
     }
+    // Pan, tilt and the look round. Behind the same token and cross-site guard
+    // as every other control, by the prefix rule above.
+    // A phone signing up for, or off, Genkan's alerts (dashboard/push.mjs).
+    if (req.method === "POST" && req.url === "/api/push") {
+      const body = await readJson(req);
+      try { await pushApi(q, body, res); }
+      catch (e) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, out: "That did not work." })); }
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/camera-settings") {
+      const body = await readJson(req);
+      try { await cameraSettingsApi(q, body, res, runKidnet); }
+      catch (e) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, out: "The camera settings did not save." })); }
+      return;
+    }
+    if (req.method === "POST" && req.url === "/api/camera") {
+      const body = await readJson(req);
+      try { await cameraApi(q, body, res); }
+      catch (e) { res.writeHead(500, { "content-type": "application/json" }); res.end(JSON.stringify({ ok: false, out: "The camera control failed." })); }
+      return;
+    }
     if (req.method === "POST" && req.url === "/api/settings") {
       const body = await readJson(req);
       try { await settingsApi(q, body, res, runKidnet); }
@@ -383,8 +497,7 @@ const server = createServer(async (req, res) => {
       // Mark an alert as talked about. The only thing it changes is whether the
       // alert keeps asking for attention: nothing is deleted, and nothing about
       // the network changes.
-      let b = ""; req.on("data", c => b += c); await new Promise(r => req.on("end", r));
-      const { id } = JSON.parse(b || "{}");
+      const { id } = await readJson(req);
       if (!Number.isInteger(id) || id <= 0) { res.writeHead(400).end('{"out":"bad alert"}'); return; }
       const rows = await q("UPDATE alerts SET acknowledged=true WHERE id=$1 AND NOT acknowledged RETURNING id", [id]);
       res.writeHead(200, { "content-type": "application/json" });
@@ -393,8 +506,7 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && req.url === "/api/goal") {
       // Set, replace or remove one weekly goal. Goals never enforce anything:
       // the worst a bad value can do is put a silly number on a progress bar.
-      let b = ""; req.on("data", c => b += c); await new Promise(r => req.on("end", r));
-      const g = JSON.parse(b || "{}");
+      const g = await readJson(req);
       if (g.remove) {
         if (!Number.isInteger(g.id) || g.id <= 0) { res.writeHead(400).end('{"out":"bad goal"}'); return; }
         await q("DELETE FROM goals WHERE id=$1", [g.id]);
@@ -417,9 +529,37 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, out: "goal saved" })); return;
     }
+    if (req.method === "POST" && req.url === "/api/goal-proposal") {
+      // A goal a child suggested on /me: yes writes the goal exactly as
+      // /api/goal would, no only records the answer. One statement each, so
+      // a yes cannot leave a goal without its answer or an answer without its
+      // goal, and a second click (or a second parent) finds nothing pending.
+      const { id, decision } = await readJson(req);
+      if (!Number.isInteger(id) || id <= 0 || !["approve", "decline"].includes(decision)) {
+        res.writeHead(400).end('{"out":"bad suggestion"}'); return; }
+      const rows = decision === "approve"
+        ? await q(`WITH p AS (SELECT id, child_id, metric, direction, target_min FROM goal_proposals
+                               WHERE id=$1 AND status='pending' FOR UPDATE),
+                        g AS (INSERT INTO goals(child_id,metric,direction,target_min,set_by)
+                              SELECT child_id, metric, direction, target_min, 'dashboard (suggested on /me)' FROM p
+                              ON CONFLICT (child_id,metric) DO UPDATE
+                                SET direction=EXCLUDED.direction, target_min=EXCLUDED.target_min,
+                                    set_by=EXCLUDED.set_by, active=true, updated_ts=now()
+                              RETURNING id)
+                   UPDATE goal_proposals SET status='approved', decided_by='dashboard', decided_ts=now(),
+                          goal_id=(SELECT id FROM g)
+                    WHERE id IN (SELECT id FROM p) RETURNING id`, [id])
+        : await q(`UPDATE goal_proposals SET status='declined', decided_by='dashboard', decided_ts=now()
+                    WHERE id=$1 AND status='pending' RETURNING id`, [id]);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, out: !rows.length ? "already answered"
+        : decision === "approve" ? "goal set" : "answered: not this time" })); return;
+    }
     if (req.method === "POST" && req.url === "/api/act") {
-      let b = ""; req.on("data", c => b += c); await new Promise(r => req.on("end", r));
-      const { cmd, who, arg } = JSON.parse(b || "{}");
+      // readJson, like every other control: it stops reading at 64 kB. Five
+      // (act, assign, claim, ack, goal) used to read a body of any size, and
+      // on the public demo anybody can send one.
+      const { cmd, who, arg } = await readJson(req);
       // cmd may be one or two words ("off", "game off"). kidnet's grammar is
       // <verb> [subverb] <kid> [arg], so the kid goes AFTER any subverb.
       const base = String(cmd).split(" ").filter(Boolean);
@@ -442,7 +582,7 @@ const server = createServer(async (req, res) => {
       // Allowlisted kidnet verbs. Read-only queries (status/time/recent/
       // topsites/devices) are safe to expose; the mutating ones are the
       // parent's own controls. Anything not listed here is refused outright.
-      if (!["off","on","game","media","study","dinner","resume","bonus","earn","penalty","grant",
+      if (!["off","on","game","media","study","dinner","resume","bonus","earn","penalty","grant","unlimited",
             "slow","full","slow-rate","slow-timeout","slow-status",
             "status","time","recent","topsites","devices","unassigned","allow-status"].includes(args[0])) {
         res.writeHead(400).end('{"out":"bad command"}'); return; }
@@ -678,12 +818,20 @@ const server = createServer(async (req, res) => {
         : null;
       html = shell({ tab: "/", title: `Genkan: ${kd.child.name}`, body: kidView(s, kd, ins) });
     } else if (url.pathname === "/notify") {
-      html = shell({ tab: "/notify", title: "Genkan notifications", body: notifyPage(await notifyData(q)) });
+      html = shell({ tab: "/notify", title: "Genkan notifications", body: notifyPage(await notifyData(q)) + await pushCard(q) });
     } else if (url.pathname === "/trends") {
       const days = url.searchParams.get("days") === "30" ? 30 : 7;
       html = shell({ tab: "/trends", title: "Genkan trends", body: trends(s, await analytics(q, days)) });
     } else if (url.pathname === "/analytics") {
       html = shell({ tab: "/analytics", title: "Genkan: analytics and logs", body: await analyticsPage(q, s, url) });
+    } else if (/^\/cameras\/\d{1,9}\/recordings$/.test(url.pathname)) {
+      html = shell({ tab: "/cameras", title: "Genkan: recordings", body: await recordingsPage(q, url.pathname.split("/")[2], url) });
+    } else if (url.pathname === "/cameras/settings") {
+      html = shell({ tab: "/cameras", title: "Genkan: camera settings", body: await cameraSettingsPage(q) });
+    } else if (url.pathname === "/cameras") {
+      html = shell({ tab: "/cameras", title: "Genkan: cameras", body: await camerasPage(q) });
+    } else if (/^\/cameras\/\d{1,9}$/.test(url.pathname)) {
+      html = shell({ tab: "/cameras", title: "Genkan: cameras", body: await camerasPage(q, url.pathname.split("/")[2]) });
     } else if (url.pathname === "/settings") {
       html = shell({ tab: "/settings", title: "Genkan settings", body: await settingsPage(q, s) });
     } else if (url.pathname === "/live") {
@@ -753,8 +901,31 @@ const server = createServer(async (req, res) => {
     } else {
       res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return;
     }
-    res.writeHead(200, headers);
-    res.end(html);
+    // Compressed when the browser says it can take it. A page is 140 to 280 KB
+    // of HTML (the charts and styles are inline) and a parent often opens it on
+    // a phone, away from home, over the tailnet: gzip makes it a fifth of that
+    // (measured 2026-10-17: /trends 278 KB to 42 KB). Caddy in front passes it
+    // through untouched.
+    if (/\bgzip\b/.test(String(req.headers["accept-encoding"] || ""))) {
+      const z = gzipSync(html);
+      res.writeHead(200, { ...headers, "content-encoding": "gzip", "vary": "Accept-Encoding" });
+      res.end(z);
+    } else {
+      res.writeHead(200, { ...headers, "vary": "Accept-Encoding" });
+      res.end(html);
+    }
   } catch (e) { res.writeHead(500, { "content-type": "text/plain" }); res.end("error: " + e.message); }
 });
+// The camera hub's low-latency live view (dashboard/cameras.mjs). Nothing else
+// on the dashboard speaks WebSocket; anything else asking is closed.
+server.on("upgrade", (req, socket) => {
+  socket.on("error", () => {});
+  cameraWsUpgrade(q, req, socket, DEMO ? null : hostAllowed).catch(() => socket.destroy());
+});
 server.listen(PORT, BIND, () => console.log(`kids dashboard on http://${BIND}:${PORT}`));
+// Motion alerts from the cameras' own detection (dashboard/cameras.mjs). Off
+// for every camera until a parent switches it on; nothing at all in the demo.
+startMotionWatch(q);
+// Recording on motion (dashboard/recorder.mjs): off for every camera until a
+// parent switches it on; nothing at all in the demo.
+startRecorder(q);

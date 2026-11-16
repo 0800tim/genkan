@@ -15,19 +15,50 @@ DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
 DB=(docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME")
 
 TSV=$(ADGUARD_URL="$ADGUARD_URL" ADGUARD_USER="$ADGUARD_USER" ADGUARD_PASS="$ADGUARD_PASS" python3 <<'PY'
-import os,json,urllib.request,base64,sys,csv
+import os,json,urllib.request,base64,sys,csv,re,ipaddress
 url=os.environ["ADGUARD_URL"]
 auth=base64.b64encode(f'{os.environ["ADGUARD_USER"]}:{os.environ["ADGUARD_PASS"]}'.encode()).decode()
 r=urllib.request.Request(url+"/control/dhcp/status"); r.add_header("Authorization","Basic "+auth)
 try: d=json.load(urllib.request.urlopen(r,timeout=8))
 except Exception as e: print(f"devicescan: cannot read DHCP status: {e}",file=sys.stderr); sys.exit(0)
 w=csv.writer(sys.stdout,delimiter="\t",lineterminator="\n")
+# A hostname is whatever the device chose to call itself, so it is a child's
+# input. Until 2026-10-17 it went to COPY as it came: a tab or a newline in one
+# device's name made the whole write fail, every minute, for every device in
+# the house. Kept to what a hostname may legally hold, and one bad lease is
+# skipped rather than taking the rest down with it.
+def clean_host(h):
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(h or "")).strip("-.")[:63]
 for L in (d.get("leases") or [])+(d.get("static_leases") or []):
-    mac=(L.get("mac") or "").lower(); ip=L.get("ip") or ""; host=L.get("hostname") or ""
-    if mac and ip: w.writerow([mac,ip,host])
+    mac=(L.get("mac") or "").lower(); ip=L.get("ip") or ""; host=clean_host(L.get("hostname"))
+    if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac): continue
+    try: ip=str(ipaddress.IPv4Address(ip))
+    except ValueError: continue
+    w.writerow([mac,ip,host])
 PY
 )
 [ -z "$TSV" ] && { echo "genkan-devicescan: no DHCP leases (server not serving yet?)"; exit 0; }
+
+# Presence is read BEFORE the upsert, not after, because the upsert needs it:
+# a device a parent forgot must not be recreated from a lease that has simply
+# not expired yet, and the only honest evidence that it is really back is that
+# it answered on the wire. See forgotten_devices in config/db/schema-devices.sql.
+GW="${GW_CONTAINER:-genkan-gw}"
+NEIGH=$(docker exec "$GW" ip neigh show dev kids0 2>/dev/null || true)
+PRESENT=$(printf '%s\n' "$NEIGH" | grep -iE 'REACHABLE|STALE|DELAY|PROBE' | awk '{print $1}' | grep -E '^[0-9]' | paste -sd, || true)
+# ACTIVE is the strict subset: REACHABLE means the device answered on the
+# wire moments ago. The meter spends budget against this one, not the lease
+# and not STALE, so a phone that left the house stops costing minutes.
+ACTIVE=$(printf '%s\n' "$NEIGH" | grep -i 'REACHABLE' | awk '{print $1}' | grep -E '^[0-9]' | paste -sd, || true)
+# The same REACHABLE rows, by MAC rather than address, to lift a tombstone.
+# Matching on the address instead would be wrong: addresses get reused, so a
+# new device landing on a forgotten one address would revive the wrong row.
+ACTIVE_MACS=$(printf '%s\n' "$NEIGH" | awk 'tolower($0) ~ /reachable/ {for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}' | paste -sd, || true)
+# All three are interpolated into SQL, so they must be nothing but what they
+# claim to be. `ip neigh` has never produced anything else, and this makes it so.
+case "${PRESENT:-}" in *[!0-9.,]*) PRESENT="";; esac
+case "${ACTIVE:-}" in *[!0-9.,]*) ACTIVE="";; esac
+case "${ACTIVE_MACS:-}" in *[!0-9a-f:,]*) ACTIVE_MACS="";; esac
 # ON_ERROR_STOP plus the exit check: a write that fails must fail the unit,
 # not print a cheerful device count over a table that stopped updating.
 printf '%s\n' "$TSV" | "${DB[@]}" -v ON_ERROR_STOP=1 -qc "
@@ -43,9 +74,17 @@ COPY _lease FROM STDIN WITH (FORMAT text);
 -- is decided separately, from the neighbour table, further down. (No double
 -- quotes in these comments: the SQL sits inside a bash double-quoted string,
 -- and a quote here silently cut the statement in half for three days.)
+-- A device a parent forgot is genuinely back the moment it answers on the
+-- wire, so lift its tombstone first and let the upsert below recreate it.
+DELETE FROM forgotten_devices
+ WHERE '$ACTIVE_MACS' <> '' AND mac::text = ANY (string_to_array('$ACTIVE_MACS', ','));
+-- And a tombstone only has to outlive a DHCP lease, so it does not accumulate.
+DELETE FROM forgotten_devices WHERE forgotten_at < now() - interval '30 days';
 INSERT INTO devices(mac, hostname, kind, is_active, first_seen, last_seen)
 SELECT DISTINCT ON (mac) mac::macaddr, NULLIF(hostname,''), 'unknown', true, now(), now()
-  FROM _lease ORDER BY mac, hostname DESC NULLS LAST
+  FROM _lease
+ WHERE mac::macaddr NOT IN (SELECT mac FROM forgotten_devices)
+ ORDER BY mac, hostname DESC NULLS LAST
 ON CONFLICT (mac) DO UPDATE SET last_seen=now(),
   hostname=COALESCE(NULLIF(EXCLUDED.hostname,''), devices.hostname), is_active=true;
 -- Refresh the live lease table too (drives 'kidnet leases').
@@ -58,6 +97,15 @@ ON CONFLICT (ip) DO UPDATE SET mac=EXCLUDED.mac, hostname=EXCLUDED.hostname, act
 -- reserved_ip, so a stale one means we would block, meter and filter an
 -- address the device is no longer using: the controls would appear to work
 -- and quietly do nothing.
+-- An address can be handed to a new device after the old one has gone. The
+-- old row still names it, and reserved_ip is UNIQUE, so moving the newcomer
+-- onto it failed the whole write, every minute, until the lease expired (no
+-- new device recorded meanwhile; found 2026-10-17). Whoever holds the lease
+-- now holds the address: the row that no longer has a lease on it lets go.
+UPDATE devices d SET reserved_ip = NULL
+  FROM _lease l
+ WHERE d.reserved_ip = l.ip AND d.mac <> l.mac::macaddr
+   AND NOT EXISTS (SELECT 1 FROM _lease m WHERE m.mac::macaddr = d.mac AND m.ip = d.reserved_ip);
 UPDATE devices d SET reserved_ip = l.ip
   FROM _lease l
  WHERE d.mac = l.mac::macaddr
@@ -66,20 +114,9 @@ UPDATE devices d SET reserved_ip = l.ip
 UPDATE dhcp_leases SET active=false
  WHERE active AND ip NOT IN (SELECT ip FROM _lease);" \
   || { echo "genkan-devicescan: the database write FAILED; the device table is stale" >&2; exit 1; }
-# Presence, from the gateway's neighbour table rather than the lease list. A
-# device in that table answered ARP recently, so it is genuinely on the wire.
-# A lease proves only that we gave it an address once.
-GW="${GW_CONTAINER:-genkan-gw}"
-NEIGH=$(docker exec "$GW" ip neigh show dev kids0 2>/dev/null || true)
-PRESENT=$(printf '%s\n' "$NEIGH" | grep -iE 'REACHABLE|STALE|DELAY|PROBE' | awk '{print $1}' | grep -E '^[0-9]' | paste -sd, || true)
-# ACTIVE is the strict subset: REACHABLE means the device answered on the
-# wire moments ago. The meter spends budget against this one, not the lease
-# and not STALE, so a phone that left the house stops costing minutes.
-ACTIVE=$(printf '%s\n' "$NEIGH" | grep -i 'REACHABLE' | awk '{print $1}' | grep -E '^[0-9]' | paste -sd, || true)
-# Both are interpolated into SQL, so they must be nothing but addresses and
-# commas. `ip neigh` has never produced anything else, and this makes it so.
-case "${PRESENT:-}" in *[!0-9.,]*) PRESENT="";; esac
-case "${ACTIVE:-}" in *[!0-9.,]*) ACTIVE="";; esac
+# Presence itself, from the neighbour table read at the top. A device in that
+# table answered ARP recently, so it is genuinely on the wire. A lease proves
+# only that we gave it an address once.
 if [ -n "${ACTIVE:-}" ]; then
   "${DB[@]}" -qc "UPDATE devices SET active_at = now()
                    WHERE host(reserved_ip) = ANY (string_to_array('$ACTIVE', ','))" 2>/dev/null || true

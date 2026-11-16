@@ -1003,6 +1003,8 @@ may take it away.
 | `bedtime` | `genkan-schedule` | `genkan-schedule`, and a parent |
 | `earned-back` | the portal or `genkan reopen` | not a block |
 | `schedule-lifted` | `genkan-schedule`, in the morning | not a block |
+| `new-day` | `genkan-meter` and `genkan-catmeter`, when the new day's minutes arrive (added to this table 2026-10-21) | not a block |
+| `granted` | `genkan grant` and `genkan unlimited`, lifting an over-budget block (added 2026-10-21) | not a block |
 
 Five rules fall out of it, and each one is a real failure that was possible
 before it:
@@ -2329,6 +2331,30 @@ lifted out-of-time). The meter now lifts an out-of-time block, and only
 that kind, the moment the child has minutes again, marked set_by='new-day'
 and audited. A bedtime or a parent's off is never touched.
 
+That fourth change did not work, and nobody noticed for six days, because
+it read the budget through `time_remaining`, which LEFT JOINs `time_ledger`.
+A child with no row for today does not read as "unmetered", they read as
+**zero minutes left**, which fails the lift's own `remaining_min > 0` test.
+And nothing opened tomorrow's row: `ensure_day` is called by bonus, grant,
+earn, penalty and spend, and spend is reached only through the meter's
+active-kids query, which INNER JOINs the row that does not exist yet and
+skips blocked children anyway. So the budget never actually reset. A child
+cut at zero on Sunday was still cut on Wednesday, with 90 minutes showing
+on the dashboard the whole time, and the only ways out were a parent typing
+a command or the child passing a quiz: precisely what the lift was written
+to stop being necessary. Found 2026-09-09, on two children at once, one of
+them three days cut and the other six.
+
+So the meter now **opens the day before it reads it**: one
+`INSERT ... ON CONFLICT DO NOTHING` for every active household child, same
+weekend rule as `ensure_day`, before the lift runs. test/meter-test.sh
+covers both halves, the lift and the parent's block that must survive it.
+
+The rule behind that one: **a reset that is only ever triggered by the thing
+it resets is not a reset.** If the recovery path runs through the state it
+is recovering from, it never runs at all, and the dashboard will show the
+right number the entire time it is wrong.
+
 The rule: **the thing that charges must read the same evidence as the thing
 that answers "are you actually here", and a control that will be undone in
 a minute is worse than no control.** An idle-but-connected device still
@@ -2795,3 +2821,1370 @@ for questions to raise rather than conclusions to draw. And no attempt to
 measure minutes of learning: the gateway cannot see how long a child spent
 reading, so the page counts minutes earned by learning and lookups to
 learning sites, and says which is which.
+
+## Idle is not screen time
+
+**2026-09-24.** A child had no internet by 11:31 with 180 minutes charged, and
+had barely used the iPad. The whole-internet meter charged a minute whenever a
+device answered on the wifi (kernel REACHABLE). An idle iPad answers all day.
+The category counters for the same morning showed 32 minutes of Roblox and no
+video.
+
+The 2026-09-02 entry above named this edge and left it open. It is closed now:
+kids.nft counts every byte per device in `any_dev` (content delivery excluded),
+genkan-meter reads and resets it each minute, and only a device over 500 KB in
+that minute is charged. The line comes from measuring the live island, not
+from a guess: idle devices moved up to about 100 KB a minute, play moved
+megabytes.
+
+The same afternoon turned up 16,359 copies of genkan-catmeter's download
+counting rule in the live metering chain. It checked for its rule with
+`nft list chain | grep -q` under pipefail, so every match read as a miss and
+the rule was added again, once a minute, since the download category shipped.
+Every packet off the island walked all of them. tools/lint-pipefail-grep.py
+did not catch it because the producer was a shell function (`nftx`), not a
+bare command. Both checks now read the chain into a variable first.
+
+The rule: **charge for what a child did, not for where their device was.**
+
+## An extension ends when it says it ends
+
+**2026-10-03.** `genkan schedule extend` was unsafe to offer a parent from the
+day it shipped. Thirty minutes granted at 20:38 on 2026-09-23 left the child
+online until morning, and the meter charged the next day's budget overnight.
+
+The worker's release step exists so a parent's own "on" during a bedtime holds
+until morning instead of being stamped back a minute later. It recognised a
+release as "a window we asserted, now unblocked". An extension produced exactly
+that shape: it moved the window's start, the worker lifted its own block, and
+when the extension ran out the window was back with the category unblocked.
+
+The test is now who unblocked it. A category the worker lifted carries
+`set_by='schedule-lifted'`, and that is never a release. A parent's "on" writes
+`set_by='agent'` and still is. No schema change was needed: the evidence was
+already in the row.
+
+The rule: **a safety rule that protects a parent's decision must check that
+the decision was a parent's.**
+
+## A social limit nothing could reach (PROPOSED, 2026-10-03)
+
+**Status: proposed. Needs Tim.** Not in force until branch
+`social-minutes-count` is merged and installed.
+
+METERING.md said social is "blockable, but not counted". The Family page
+offers a social limit anyway, and its hint says that when a limit is reached
+"that one thing is blocked for the rest of the day". Both cannot be true, and on
+the live box the page is the one that is wrong: `category_usage` has never held
+a single social row, so a 15 minute social limit set for a child has never
+fired once.
+
+Two honest answers were open:
+
+1. **Count social.** Its minutes come from the per-service meter, which already
+   measures Instagram, Snapchat, Facebook, X, Reddit, Discord and Pinterest one
+   by one: a child active on any of them in a minute earns one social minute.
+   The catmeter enforces it like gaming and video. Built and tested on the
+   branch.
+2. **Stop offering it.** Take the social box off the Family page and say
+   "blockable, not limited", which is what the system actually does today.
+
+Proposed: **1**. A parent who typed 15 into that box meant it, and the
+measurement already exists. The cost is that a child who was never limited
+will start being limited, which is why it waits for a parent's yes rather than
+shipping overnight.
+
+The rule, either way: **a box on the page is a promise. If nothing can keep it,
+the box goes.**
+
+## Dinner is a clock, not a block on anybody (PROPOSED, 2026-10-03)
+
+**Status: proposed, on branch `dinner-ends-itself`. Needs Tim**, because it
+changes what the dinner button does.
+
+`genkan dinner` wrote a parent's block onto every child, and `resume` wrote a
+parent's "on" over all of them. Three things followed. It never ended unless
+somebody remembered: a pause pressed at 13:38 on 2026-09-27 was still on at
+19:45, and one pressed at 20:47 on 09-30 outlived a resume tap that never
+landed. Pressed during a bedtime, it relabelled the bedtime as a parent's
+block, which the morning lift skips. And `resume` switched a child on in the
+middle of their bedtime.
+
+The whole-house cut already had the answer (DECISIONS, the house cut, and
+schema-shared.sql section 4): one timestamp, read by `blocked_device_ips`,
+nothing written against anybody. Dinner now works the same way, defaults to
+an hour, is capped at four, and the portal tells a child "Family time, back at
+7:40". The portal now says the same for the whole-house cut, which it never
+mentioned before.
+
+The rule, again: **a cut you have to undo by hand is a cut that outlives its
+reason.**
+
+## How many PIN guesses, and counted against what (PROPOSED, 2026-10-18)
+
+**Status: proposed. Needs Tim.** Nothing here is built. The choice was left
+open by the 2026-10-15 security review (research/security-review-2026-10-15.md,
+"Open, and needing a decision").
+
+There are two PINs, and both are guessed the same way. The **sign-in PIN**
+(`children.portal_pin`, `genkan pin set`) lets a child see their own page from
+a device that is not theirs. The **claim PIN** (`children.claim_pin`, device
+claiming, off by default) binds a new device to a child at once, at that
+child's filter level and on that child's clock, with no parent's yes. Both are
+four to eight digits, and `genkan pin set` refuses the fifteen everybody tries
+first.
+
+**What the limit is today.** Ten wrong PINs from one address in any fifteen
+minutes, then that address waits (portal-me.mjs `MAX_FAILS`,
+`FAIL_WINDOW_MIN`; the claim page has the same rule in portal.mjs). An address
+is whatever the device was given by DHCP, and the pool is 100 addresses
+(`.100` to `.199`) on 24 hour leases. So:
+
+- **From one address**, without any trick, ten every fifteen minutes is forty
+  an hour, about 960 a day. A four digit PIN (9,985 to try) falls in at most
+  about ten days of steady guessing, five on average. Nobody notices: wrong
+  tries are written to `portal_pin_attempts` and `device_claims`, `genkan pin
+  status` counts the last hour, and nothing raises an alert.
+- **With a changing MAC address**, which a laptop does in one command and a
+  phone does with its "private address" switch, each new MAC is a new lease
+  and a new address with ten fresh tries. Up to 100 addresses a day at forty
+  an hour each is 4,000 an hour: a four digit PIN in under three hours.
+
+What a correct guess wins differs by PIN. A sign-in shows the sibling's page:
+their minutes, their history, their goals. It cannot earn: the portal counts
+a PIN session as the child's own only on the child's own device (portal.mjs,
+where the session is marked `real`), and every earning POST needs that.
+(`portal_settings.pin_may_earn` is the switch that loosens this. Until
+2026-10-20 nothing read it; it now works, off by default, set with `genkan pin
+earn on|off`. The counts below assume it is off.) A claim PIN is the bigger prize:
+a younger child can claim a fresh device as their older sibling and get the
+older sibling's filter level and allowance on it, straight away.
+
+**The options.**
+
+1. **Per address, as now.** A sibling cannot lock you out, because their
+   wrong guesses count against their address, not your name. The cost is the
+   arithmetic above.
+2. **Per child.** Ten wrong PINs against one child's name in fifteen minutes,
+   from anywhere, and that name waits. MAC cycling buys nothing: a four digit
+   PIN takes about five days on average whatever the guesser does. The cost:
+   a sibling can lock you out on purpose, all day, ten taps every quarter of
+   an hour. What that costs the child locked out is smaller than it sounds,
+   because a child's own device needs no PIN at all (the portal knows it by
+   its address). They lose signing in from somebody else's device, and a
+   parent's `genkan pin unlock` gives it back.
+3. **Both, with a parent told.** Keep the per address limit as it is. Add a
+   per child ceiling of 30 wrong PINs a day, and raise one `warn` alert, to
+   the household's routes, at the 10th wrong PIN against one child in a day:
+   "Somebody has been guessing a PIN on the kids' portal." (`name_ok` false:
+   the dashboard says whose.) A child who wants to lock a sibling out can
+   still do it, but not quietly: the parent hears about it before the lock
+   lands. A guesser gets 30 tries a day however many addresses they hold, so
+   a four digit PIN takes about five months on average, and the first day of
+   trying is a conversation.
+
+**Proposed: 3.** The decision that matters is not the number, it is that
+guessing should be seen. Every option above can be beaten by a patient child;
+only the alert changes the answer from "they got in" to "we talked about it".
+The lock-out-a-sibling move becomes a thing a parent finds out about the same
+evening, which is a deterrent on its own, and it never touches the sibling's
+own device.
+
+Two smaller changes go with it, both cheap: the claim PIN gets the same per
+child ceiling and alert, since it is the PIN worth more; and `genkan pin set`
+suggests six digits (still accepting four), because each extra digit
+multiplies every number above by ten.
+
+**Migration.** None for the data. `portal_pin_attempts` already records the
+child's name beside the address; `device_claims` already records the child.
+The new rule is a second count over rows that already exist, and an alert row
+written by the portal: neither portal role may INSERT into `alerts` today
+(`kids_app` has SELECT and UPDATE, for the dashboard), so `kids_portal` needs
+INSERT on `alerts` and its sequence, and nothing more. Wording goes in `notify_wording`
+(`pin-guessing`, `name_ok` false, `detail_ok` false). `genkan pin unlock`
+clears both counts, as it clears the one today.
+
+**Tests needed** (test/portal-test.sh already sends from several source
+addresses with `curl --interface 127.0.0.x`, which is what these need):
+
+- ten wrong PINs from one address still lock that address and no other;
+- 30 wrong PINs against one child, spread over six addresses, lock that child's
+  name and no other child's, and the right PIN then waits too;
+- the 10th wrong PIN against a child in a day raises exactly one alert, the
+  11th to the 30th raise none, and the alert names no child on a lock screen;
+- a locked-out child's own device still opens their page without a PIN;
+- `genkan pin unlock` clears both the address and the child counts;
+- the claim page: the same three checks against `claim_pin`;
+- parallel guesses still cannot overrun either count (the per address queue
+  in portal-me.mjs handles one address; the per child count needs the same
+  read-and-write under one lock, or the race portal-me.mjs describes, "14 of
+  30 checked against a limit of 10", comes back across addresses).
+
+## A PIN digest a child cannot simply run through (PROPOSED, 2026-10-18)
+
+**Status: proposed. Needs Tim.** Nothing here is built. Left open by the same
+2026-10-15 review.
+
+**Today** both PINs are stored as `salt:sha256(salt:pin)`, a 12 byte random
+salt and one round of SHA-256 (bin/genkan `pin set`; the portal checks with
+`pinMatches` in portal-me.mjs and portal.mjs). One round is fast on purpose
+and wrong for a password store: anybody holding the digest tries every four
+digit PIN in about 40 milliseconds and all 10^8 eight digit ones in about six
+and a half minutes, on one core of this box in plain Node (measured
+2026-10-18, 3.9 microseconds a try), and far faster on a graphics card. The
+salt only stops one table serving every household.
+
+**Who can hold the digest.** Nobody a child should be. The digests sit in
+`children`, which the portal's role and the dashboard's role can read and a
+device on the island cannot reach. The copies are the database backups and
+the upgrade snapshots under `/var/lib/genkan`, which are root's. So the digest
+is the second lock, and docs/KIDS-PORTAL.md says plainly that the first lock
+is the database being out of reach. The question is what happens the day the
+first lock fails: a portal bug that lets a request read rows, a backup left
+somewhere readable, a laptop that once ran `pg_dump`.
+
+**The options.**
+
+1. **Keep it.** Honest about what it is, and documented as such. A child who
+   gets the digest has every PIN in the house in a second.
+2. **scrypt, every PIN set again.** Clean, and it means every parent re-runs
+   `genkan pin set` for every child, and every child learns a PIN twice. A
+   household that never reads the release notes keeps the fast digest, so in
+   practice it does not happen.
+3. **scrypt, rehashed on the next successful sign-in.** New PINs are written
+   as scrypt. An old-style digest still works: when a child signs in with the
+   right PIN, the portal, which has the PIN in hand at that moment, writes the
+   scrypt digest in its place. Nobody sets anything again.
+
+**Proposed: 3, with one honest limit stated beside it.** A slow hash cannot
+make a short PIN strong. At scrypt N=2^14, r=8, p=1 (40.8 ms and 16 MB a try
+on this box, measured 2026-10-18) a stolen four digit PIN still falls in about
+seven minutes of one core, a six digit one in about eleven hours, an eight
+digit one in about seven weeks; a laptop's eight cores divide each by eight.
+Against a child with a copy of the database the change turns "every PIN, at
+once" into "hours to days for six digits or more", and it is worth having for
+that, but the PIN length is the bigger lever (which is why the entry above
+suggests six digits).
+
+**What a child could do under each.** Under 1, with the digest: every PIN, at
+once, then sign in or claim as anybody. Under 2 or 3: the same eventually for
+a four digit PIN, much slower for six or more, and nothing at all without the
+digest, which is unchanged. Under 3 there is one thing more to get right: the
+rehash is a write to `children`, and the portal's role cannot write to
+`children` today (test/demo-test.sh checks it cannot edit the family). That
+stays true. The write goes through one database function instead:
+
+    pin_upgrade(child_id int, which text, pin text, new_digest text) RETURNS boolean
+
+`SECURITY DEFINER`, owned by the database owner, `search_path` pinned, and
+`EXECUTE` granted to `kids_portal` alone. It replaces the digest only when the
+stored one is the old format AND `sha256(salt || ':' || pin)` (core SQL since
+PostgreSQL 11) matches it AND `new_digest` is a well-formed scrypt string. So
+a portal that has been subverted can only upgrade a PIN it already knows,
+which gains it nothing it did not have.
+
+**The format.** `scrypt$16384$8$1$<salt hex>$<digest hex>`, the parameters in
+the string so they can be raised later without guessing which rows are which,
+and the old `salt:hex` still recognised by having no `$`. The portal hashes
+with Node's asynchronous `crypto.scrypt`, never `scryptSync`: the async one
+runs on libuv's pool of four threads, so a burst of guesses from many
+addresses costs at most four at once (64 MB), not one per request, and never
+stalls the event loop that serves every other child. `genkan pin set` hashes
+with Python's `hashlib.scrypt`, the PIN passed on stdin and never on a command
+line, where `ps` would show it.
+
+**Migration.**
+
+1. Ship the function, the new format in `pinMatches` (both formats accepted),
+   and `genkan pin set` writing scrypt. Load order: the function goes in a new
+   schema file after schema-claim.sql; grants.sql grants EXECUTE.
+2. On each successful sign-in or claim with an old digest, call `pin_upgrade`.
+   If it fails, the sign-in still succeeds: the upgrade is a courtesy, never a
+   gate.
+3. The limit of 3: a PIN nobody uses is never upgraded, and most children use
+   their own device and never sign in. So `genkan pin status` says which
+   children still have the old digest, and the dashboard's Family page shows
+   it, with "set a new PIN" beside it. After a release or two the old format
+   can be refused outright, which is the one step that would make a parent
+   set a PIN again, and only for a child who has not signed in since.
+
+**Tests needed.**
+
+- the same PIN and salt give the same scrypt digest from `genkan pin set`
+  (Python) and from the portal (Node): one fixed test vector checked by both,
+  or the two halves will drift and every new PIN will fail;
+- an old-style digest signs in, is replaced by a scrypt one in the same
+  request, and signs in again under the new one;
+- a wrong PIN against an old digest changes nothing;
+- two sign-ins at once with an old digest upgrade it once and both succeed;
+- `pin_upgrade` refuses a wrong PIN, a malformed digest and a row that is
+  already scrypt, and `kids_portal` still cannot `UPDATE children` directly
+  (test/db-role-test.sh);
+- `genkan pin set` never puts the PIN on a command line: run it with a
+  stand-in `python3` first on PATH that records its own arguments and then
+  hands over to the real one, and check the PIN is not among them;
+- a burst of 40 wrong PINs from ten addresses leaves the portal answering
+  other children within a second, which is the event loop staying free.
+
+The rule, whichever is chosen: **the digest is the second lock. Say which one
+is the first, and say how long the second one holds.**
+
+## A child can ring a parent's phone through do-not-disturb (PROPOSED, 2026-10-20)
+
+**Status: proposed. Needs Tim.** Nothing here is built. Left open by the
+security review's second round (docs/SECURITY-REVIEW-2026-10.md, "Open, needs
+Tim", item 3).
+
+**What is true today.** `bin/genkan-segwatch` listens on the kids' wire for
+eight seconds every ten minutes. Anything that looks like a DHCP server (UDP
+from port 67, not from the gateway's own address and card) or a foreign DNS
+server raises an `urgent` alert in category `segment`, at most one an hour.
+`genkan-notify` (every two minutes) sends `segment` at **ntfy priority 5**, the
+level a phone shows in do-not-disturb, and urgent alerts go through a route's
+quiet hours unless the household turned that off (`quiet_urgent`). Three
+categories are priority 5: `self-harm`, `segment` and `watch`.
+
+**What a child can do.** Any laptop on the kids' wifi can send a DHCP-shaped
+packet: one line of Python, a phone app, or `dnsmasq` left running. That is a
+priority 5 buzz on every parent's phone within about twelve minutes, then one
+an hour for as long as the laptop keeps it up: through quiet hours, through
+do-not-disturb, all night. The alert names the address the packet came from,
+but that is the IP address in the packet, which the sender chooses; it does
+not reliably say which device did it.
+
+The real event it exists for is serious. On 2026-09-18 a second access point
+bridged the kids' wire to the house network at about 03:20; two DHCP servers
+fought over both networks, and nobody knew until the business network broke
+at 07:30.
+
+**The options, and what a parent loses under each.**
+
+1. **Keep priority 5.** A real bridge at 3am wakes a parent at once. The cost:
+   a child who wants to can wake both parents every hour, and the only levers a
+   parent has to stop it are muting the Genkan app, turning off urgent alerts
+   in quiet hours, or removing the route. **Every one of those also silences
+   the self-harm alert**, which is the one message the notification design is
+   bent around. A parent driven to that at 3am has traded the care alert for a
+   night's sleep, and will not remember to undo it.
+2. **Drop `segment` to priority 4.** Still urgent, still through Genkan's quiet
+   hours, still once an hour, but it respects the phone's own do-not-disturb.
+   Daytime is unchanged: it buzzes. What a parent loses: a real bridge in the
+   night is read when they wake, not when it starts. For the 2026-09-18 night
+   that is about 07:00 instead of 03:30, still before the business network
+   broke. It is not free: while two routers share the wire, a child's device
+   can take a lease from the house router instead of Genkan's, and on that
+   lease it has no filter, no budget and no bedtime. Under option 2 a child
+   awake at 4am with such a lease is unseen until the parent wakes. (The
+   `house-lan` warning, below, may catch the device, at priority 4 as well.)
+3. **Hold `segment` in a route's quiet hours.** Urgent everywhere else, but
+   inside the quiet hours a parent set on the route it waits, like an ordinary
+   alert, and goes out as one message when they end. What a parent loses: the
+   same night-time delay as option 2, but only inside quiet hours they chose,
+   and only on routes that have quiet hours at all; a route without them keeps
+   ringing at 5 through do-not-disturb. It also needs code: quiet hours today
+   are decided by severity, so this needs a per-category exception
+   (`notify_wording.quiet_hold`) that `genkan-notify` reads.
+
+**Proposed: 2**, knowing the cost above. It is the smallest change that
+removes the abuse: one row of data, no new rule in the notifier. It hands "wake me or not" to the setting the
+parent already uses to say "do not wake me", the phone's own do-not-disturb,
+rather than to a second set of hours inside Genkan. And it leaves `self-harm`
+as the only priority 5 a child can reach from the wire, so no parent is pushed
+into silencing it. Option 3 is a reasonable addition later if a household
+without do-not-disturb asks for it.
+
+**What goes with it, whichever is chosen.**
+
+- The alert should say which device sent the packet as far as anything can:
+  run the listen with `tcpdump -e`, so the line carries the sender's hardware
+  address, and let the dashboard match that to a device. Both the IP and the
+  hardware address can be forged, so the dashboard says "sent as", never "sent
+  by". The lock screen gets neither: `segment`'s words do not change.
+- `watch` (also priority 5) can be raised by a child too, by pulling the kids
+  access point's cable, but only once per problem and then at most daily. That
+  is not the same abuse and is left as it is; it is noted here so nobody has to
+  rediscover it.
+
+**The lock screen.** Unchanged words, per docs/NOTIFICATIONS.md (no child's
+name, `name_ok` false):
+
+> **Genkan: another router is on the kids wifi**
+>
+> Genkan heard a second DHCP or DNS server on the kids network. That is nearly
+> always an access point bridged to the house network, and it can break both
+> networks. The detail is on the dashboard at home.
+
+Under option 3 the morning message uses the existing `body_many` ("Genkan
+keeps hearing..."), which already reads correctly for a night's worth.
+
+**Migration.** `notify_wording` is seeded with `ON CONFLICT (category) DO
+NOTHING`, so changing the seed alone reaches new installs only. A household
+that has loaded it needs `UPDATE notify_wording SET priority=4 WHERE
+category='segment' AND priority=5` in schema-notify.sql. That moves a household
+still on the shipped value and leaves one that chose its own.
+
+**Checks needed.**
+
+- test/notify-test.sh, with its stand-in ntfy server: a `segment` alert goes
+  out with priority 4; a `self-harm` alert still goes out with 5;
+- the set of priority 5 categories after a fresh load is exactly `self-harm`
+  and `watch`, so a later seed row cannot quietly add one;
+- test/schema-test.sh: a reload over a household with `segment` at 5 moves it
+  to 4, and over a household that set it to 3 leaves 3;
+- under option 3 only: a `segment` alert inside quiet hours is held while a
+  `self-harm` alert in the same run is sent, and the held one goes out once
+  when the hours end;
+- test/container-test.sh: the `segment` alert's detail carries the sender's
+  hardware address (with `-e`), and the forged-gateway-address check still
+  raises it.
+
+## A packet at start-up can keep the kids' network off (PROPOSED, 2026-10-20)
+
+**Status: proposed. Needs Tim.** Nothing here is built. Left open by the
+security review's second round (docs/SECURITY-REVIEW-2026-10.md, "Open, needs
+Tim", item 4). The fail-closed segment guard is one of the things CLAUDE.md
+says never to weaken, so every option below keeps it closed.
+
+**What is true today.** When the gateway starts, and again whenever the kids'
+USB network card disappears and comes back, `segment_guard` in
+gateway/entrypoint.sh listens for eight seconds. Any packet from UDP port 67
+(or DNS from outside the island's network) and it refuses to bring the island
+up, raises an `urgent` alert in category `gateway`, sleeps 60 seconds and
+listens again. Nothing else makes it run: losing cable signal does not, and
+nothing a device on the wire sends can restart the gateway. It runs on a
+deploy, an upgrade, a reboot, a power cut, a Docker restart, or the USB
+adapter being reseated.
+
+**A correction to the review's wording.** The review says the packet "keeps
+the kids' network off until it is restarted again". It does not: one packet
+costs about a minute, because the guard listens again after 60 seconds. To keep
+the island down, a device has to keep sending, at least once in every
+eight-second listen, for as long as it wants the island down. A script does
+that easily. What the review got right is the direction: down, never
+unfiltered.
+
+**What a child can do, and what it buys them.** A child with a laptop who
+leaves a DHCP-shaped sender running can keep the island down for as long as
+the laptop is on and near the wire, starting from the next restart. While it is
+down, every device on the kids' wifi has no internet, theirs included, so it is
+no route to unfiltered browsing on its own. Two things make it worth deciding
+anyway:
+
+- **It pushes a tired parent towards the fallback.** docs/OPERATIONS.md, "When
+  it is genuinely broken", tells a stuck parent that "the honest fallback is to
+  plug the kids' access point straight into your main router". That fallback
+  has no filter, no budget, no bedtime and no safety alerts, and on 2026-09-30
+  it went unnoticed for two days. A child who knows that has a reason to keep
+  the guard tripping.
+- **It is noisy in the wrong way.** Each retry writes a new urgent `gateway`
+  alert, about one every 68 seconds, with no dedupe. `genkan-notify` groups
+  them per run and its urgent cap is 12 an hour per route, so a parent gets up
+  to 12 messages an hour, each saying only "the gateway raised something at
+  start-up". The `gateway` wording is priority 4, so do-not-disturb holds them,
+  and the morning brings a pile.
+
+**The options.**
+
+1. **As now.** Fail closed, retry every minute, alert every minute. Costs
+   nothing to keep; the costs are the two above.
+2. **Fail closed, and make the trip something a parent can act on.** Nothing
+   changes about when the island comes up. What changes is what the parent
+   learns: one alert per trip, not one per minute (the first trip, then at most
+   one an hour while it keeps tripping, and one "came up" when it clears); the
+   alert carries the sender's hardware address (`tcpdump -e`), which the
+   dashboard matches to a device where it can, "sent as", since an address can
+   be forged; its own words, saying the kids' network is off on purpose and
+   comes back by itself within a minute of the sender stopping; and a line in
+   OPERATIONS.md's fallback section: before plugging the access point into the
+   house router, check whether the guard is tripping and on what.
+3. **Ask more of a packet before tripping.** Trip only on a well-formed DHCP
+   reply (a BOOTREPLY with the DHCP magic cookie and an offer or an
+   acknowledgement), heard twice. Every real router sends exactly that, so the
+   guard is no weaker against the failure it exists for. It stops the lazy
+   version (a few bytes of anything from port 67) and nothing more: a child who
+   runs a real DHCP server, or copies one offer, still trips it. Some code in
+   the guard for a small gain.
+4. **Let a parent wave one sender through.** A parent-only command that tells
+   the guard to ignore one hardware address for the next start. That weakens the
+   guard, it is beaten by changing the address, and a parent at 3am may wave
+   through the house router itself. Listed so it is not proposed later by
+   accident. **Not proposed**: it breaks the never-weaken rule.
+
+**Proposed: 2.** The guard is right to stay closed; what is wrong is that a
+parent gets a stream of messages that say nothing, and the only advice on
+paper is the one fallback with no controls in it. Fix what the parent hears
+and what OPERATIONS tells them, and keeping the island down stops being a
+lever: the parent learns that a device on the kids' wifi is doing it, switches
+that device off, and the island comes back by itself. Option 3 can follow if
+the lazy version turns up in practice.
+
+**The lock screen.** A new category, `guard`, so the start-up trip has its own
+words instead of `gateway`'s general ones. No child's name (`name_ok` false),
+and nothing in the detail but the packet line and the hardware address, never
+a device label, which can contain a child's name:
+
+> **Genkan: the kids network is waiting**
+>
+> While starting, Genkan heard another DHCP server on the kids network, so it
+> has kept the kids network off rather than fight it. It tries again every
+> minute and comes back by itself when that stops. Please do not plug the kids
+> access point into the house router to fix it. The detail is on the dashboard
+> at home.
+
+Priority 4, so it respects do-not-disturb: a kids' network that is off at 3am
+is safe, and the parent can deal with it in the morning.
+
+**Migration.** A wording row for `guard` (seeded, `ON CONFLICT DO NOTHING` as
+the rest). The gateway raises `guard` instead of `gateway` for a trip, and
+coming up healthy acknowledges both, as it already acknowledges `gateway`.
+OPERATIONS.md gains the line about checking the guard before the fallback.
+
+**Checks needed** (test/container-test.sh already has a fresh container on a
+wire carrying foreign traffic, which is where these go):
+
+- a sender running through start-up keeps the island down: no address on
+  kids0, no firewall loaded (this is the existing refusal check, kept);
+- the island comes up by itself within about 70 seconds of the sender
+  stopping, with no restart, which is the claim the corrected wording makes;
+- a sender running for five minutes raises one `guard` alert, not five;
+- the alert's detail carries the sender's hardware address, and no device
+  label even when the address belongs to a labelled device;
+- when the island comes up, the `guard` alerts are acknowledged;
+- under option 3 only: a few bytes from port 67 do not trip the guard, a
+  well-formed offer does, and so does a bridged real router (the existing
+  foreign-traffic check).
+
+## An iPad on the house wifi has an address Genkan has never seen (PROPOSED, 2026-10-20)
+
+**Status: proposed. Needs Tim.** Nothing here is built. Left for a person by
+research/commit-review-2026-10-15.md ("Left for a person", item 4).
+
+**What is true today.** The segment watch's first job is to notice a child's
+device on the house network, where Genkan cannot filter, meter or put it to
+bed. It reads the box's neighbour table on the house side and matches each
+hardware address against the addresses Genkan knows for the children's
+devices, then raises a `house-lan` warning (at most once per device every six
+hours).
+
+The addresses Genkan knows are the ones the devices use on the **kids'**
+wifi. An iPad, and an Android phone, by default uses a private address that
+is **different for each network** and stable on each (docs/DEVICE-IDENTITY.md).
+So:
+
+- When the kids' access point itself ends up on the house network, as it did
+  from 2026-09-30 to 10-03, the iPad keeps its kids' wifi address, and the
+  watch matches it. That case works, and it is the case the check was built
+  for.
+- When a child's iPad **joins the house wifi**, it uses the private address it
+  has for that network, which Genkan has never seen. The watch matches
+  nothing. That is not evasion: it is what an iPad does by default. The
+  `house-lan` wording ("If that was not on purpose, it has joined the house
+  wifi") describes a case the check mostly cannot see.
+
+**What a child can do.** Join the house wifi, if they know its password (or
+it is saved on the device from before), and have the internet with no filter,
+no budget and no bedtime, unseen. Turning on "Private Wi-Fi Address" is not
+even needed; it is the default. A child who knows more can choose the
+"Rotating" setting a recent iOS offers, which changes the address from time to
+time, and that also defeats option 2 below.
+
+**The options.**
+
+1. **Say so, plainly, and leave it.** README, HOUSEHOLD-SECURITY.md and the
+   device's row on the dashboard say that a phone or tablet on the house wifi
+   uses a different address there and Genkan will not notice it. The real
+   control is the house wifi's password: children should not have it, and a
+   device that has it saved should forget it. Costs nothing; catches nothing.
+2. **Let a parent record a device's house-wifi address.** On the iPad,
+   Settings, Wi-Fi, the house network, (i), shows its "Wi-Fi Address" for that
+   network. A parent copies it into Genkan as a second address for the device
+   (a new `device_macs` table, or one optional `house_mac` column), and the
+   watch matches either. It works while the setting is "Fixed", which is the
+   default, and fails when the network is forgotten and rejoined or the setting
+   is "Rotating", both deliberate acts, which docs/DEVICE-IDENTITY.md already
+   treats as a signal worth seeing. Needs a parent to do it once per device,
+   with the device in hand.
+3. **Recognise the device another way.** Listen on the house side for the
+   device's DHCP request when it joins and compare what it sends (the name it
+   announces, the list of options it asks for) with what the same device sent
+   on the kids' wifi. Unproven: whether an iPad with a private address
+   announces its name at all has not been checked on this household, the name
+   is set by whoever holds the device, and the list of options identifies a
+   kind of phone, not a phone. It would also put child-controlled text into an
+   alert. A research question, not an option to build yet.
+4. **Turn private addresses off on the children's devices.** For both
+   networks, on each device, so it uses its real address everywhere and the
+   watch matches it. A setting on the device, which the child can turn back
+   on, unless the device is managed (a configuration profile can turn it off,
+   which is outside Genkan). Advice, not a feature.
+
+**Proposed: 1 and 2 together.** Option 1 is owed whatever else happens: the
+check is promising more than it does, and the project's rule is that a limit is
+stated as plainly as a win. Option 2 is cheap, honest about when it stops
+working, and turns the common case (a child's iPad that has the house password
+saved) from invisible into a warning. Option 3 stays a research note until
+somebody captures what this household's iPads actually send.
+
+**The lock screen.** Under option 2 the alert is the existing `house-lan`
+one, which names the child by design, because it is about the house's setup,
+not a child's browsing (docs/NOTIFICATIONS.md lists it, `name_ok` true):
+
+> **Genkan: a child's device is on the house wifi**
+>
+> Aroha has a device on the house network, where Genkan cannot filter or meter
+> it. The detail is on the dashboard at home.
+
+(Aroha is the test suites' made-up child; the real message carries the
+parent-set `children.name`.) Nothing a child controls goes into it: the match is on a
+hardware address, and the label is the parent's. Under option 3, if it is ever
+built, the announced name must never reach the alert or the lock screen, only
+the fact that a device matched.
+
+**Migration.** Option 2: a table or column, loaded idempotently through
+config/db/load.sh, a `genkan` verb to set it, and the field on the Devices
+page. The watch's query matches on either address. Nothing changes for a
+device with no second address.
+
+**Checks needed.**
+
+- test/schema-test.sh: the new table or column loads twice, refuses a
+  malformed address, and refuses the same house address on two devices;
+- a segment watch test with a stand-in neighbour table (the watch reads `ip -j
+  neigh`, so a stand-in `ip` first on PATH is enough): a device's kids' wifi
+  address seen on the house side raises `house-lan` (today's behaviour, kept);
+  its recorded house wifi address raises it too; an unknown private address
+  raises nothing; a second sighting within six hours raises nothing;
+- the alert names the child and the device's label, and nothing else;
+- test/db-role-test.sh: `kids_portal` cannot read or write the second address,
+  and the agent role writes it only through the `genkan` verb's grant;
+- docs: the device page says, beside an iPad or a phone with a private
+  address, that Genkan will not see it on the house wifi unless its house
+  address is recorded.
+
+## Where the digest itself may go (PROPOSED, 2026-10-20)
+
+**Status: proposed. Needs Tim.** Nothing here is built, and it needs a change
+to PRIVACY-CHARTER.md before it can be. The design is in docs/NOTIFICATIONS.md,
+"Sending the digest itself: a private route".
+
+**The gap.** The Monday message is built (`genkan-notify digest`, the
+`weekly-digest` alert, `kids-weekly-digest.timer` installed and disabled). It
+says the digest is ready and, on a route that asks for detail, gives a
+household summary that names nobody. The digest itself names each child,
+lists their top ten sites and, under "Worth a chat", their alerts and every
+watch-list match by domain and time, self-harm included. It is only on the
+Week page and in `genkan-report`, so a parent away from the tailnet cannot
+read it. Sending it needs a route kind that may carry names and sites, and
+there is none: ntfy and webhook messages land on lock screens, so they may
+not.
+
+**What the charter says today.** P5: no browsing history is uploaded
+anywhere. P6: one audience, the child's own parent, and "the one documented
+way a report leaves the house is a parent hand-editing a systemd unit to pipe
+`genkan-report` through their own mailer to their own address ... turning it
+into one is a charter change." So whichever kind is chosen, this is that
+change, and it has to be stated as plainly as P1's one exception is.
+
+**The three candidates.** Each would be a kind in `genkan-notify`'s `PY_SEND`,
+not a separate sender.
+
+| | Email (SMTP to the household's server) | Matrix (a room on a homeserver) | Signal (through signal-cli) |
+|---|---|---|---|
+| What leaves the box | the digest, over TLS to the SMTP server | the digest, over TLS to the homeserver | the digest, end-to-end encrypted, through Signal's servers |
+| Who can read it there | whoever runs the mailbox. For most families that is a mail provider, which stores it in plain text, indexes it and keeps it until the parent deletes it. Private only if the mailbox itself is self-hosted | whoever runs the homeserver. Private when the household runs it and the room does not federate; on a public homeserver, the operator | nobody but the recipient's devices. Signal sees that the box's number messaged the parent's number, weekly |
+| New software on the box | none: Python's `smtplib` | none for an unencrypted room (plain HTTPS, `urllib`); an encrypted room needs a client library with its own key store | signal-cli (Java), or its REST wrapper as another container, kept current as Signal changes |
+| What the household needs first | an SMTP account | a homeserver, an account for the box, a room | a phone number for the box, registered to Signal |
+| Duplicates on retry | possible if a connection drops after the server took it; a fixed `Message-ID` lets mail clients fold them | none: the transaction id (route and alert) makes a retry the same event | depends on signal-cli |
+| "Sent" means | the server accepted it; a later bounce is never heard | the homeserver stored it in the room | signal-cli handed it on |
+
+**Charter fit.** None of the three is telemetry (P1): the content is about one
+household's children, for their parent, at an address the parent typed. P2
+holds for all three because the digest is not something that matters to
+Genkan working: if a route breaks, the Week page is still there. P5 and P6 are
+the ones that move:
+
+- **Email** to an ordinary mailbox is a child's browsing history sitting with
+  a mail provider indefinitely. It is exactly the hand-edited path P6 already
+  describes, made supported and tested, which is an honest improvement on a
+  shell pipe nobody tests, and it is still history leaving the house.
+- **Matrix** on the household's own homeserver keeps it in the house in the
+  sense that matters. On a public homeserver it is the email case with a
+  different operator.
+- **Signal** keeps the content from everybody but the parent, and pays for it
+  in an unofficial client, a phone number tied to the box, and a dependency
+  that breaks on Signal's schedule rather than the household's.
+
+**What every kind shares.** Whatever is chosen, these hold, and the tests below
+check them:
+
+1. Off by default twice: no route exists until a parent adds one, and the
+   digest goes only on a route with `include_digest` on, which the schema
+   allows only on a private kind.
+2. The part a lock screen preview shows is the safe wording (the
+   `weekly-digest` title and body, which name nobody). The digest is below it,
+   or attached.
+3. Categories whose wording row has `detail_ok` false (`self-harm`, `tor`,
+   `darknet`, `drugs`, `extreme`, `proxy-vpn`) appear in the sent digest as a
+   count, never a domain or a time. "Worth a chat" says "One care thing this
+   week. It is on the dashboard at home; read it somewhere private."
+4. One route, one destination, typed by a parent. No list, no default, no
+   second recipient field.
+5. All other alerts on a private route keep exactly the ntfy rules: `name_ok`,
+   `detail_ok`, `include_detail`. A private kind widens nothing for them.
+
+**Proposed: email first, then Matrix; Signal not built.** Email because every
+parent has a mailbox, it needs no new software and no new service, and it
+replaces the untested shell pipe P6 already allows with something tested,
+logged and gated. Matrix second because, for a household that runs its own
+homeserver, it is the version that genuinely stays in the house, and it is a
+few lines in the same sender. Signal is not proposed: the privacy is the best
+of the three, but shipping an unofficial client that must track Signal's
+changes is the kind of dependency P2 warns about, and a household that wants it
+can already run signal-cli's REST service behind the existing `webhook` kind
+for the ready message (not the digest, which a webhook may not carry).
+
+**The charter change it needs**, to sit in P6 in place of the sentence about a
+hand-edited systemd unit, and to be referred to from P5:
+
+> **The weekly digest, by a private route (added when built).** A parent may
+> add a route of kind `email` or `matrix` and switch on `include_digest` for
+> it. Each Monday, once the parent has enabled `kids-weekly-digest.timer`,
+> Genkan sends that route last week's digest: each child's name, time online,
+> metered minutes, top ten sites, what they earned, and "Worth a chat", in
+> which every category the notification wording keeps private (`detail_ok`
+> false) is a count with no site and no time. It goes to the one address or
+> room the parent typed for that route, from the household's own box, through
+> the mail server or homeserver the parent named. Whoever runs that server can
+> read it: for most email, that is a mail provider. Nothing is sent with no
+> route, with the switch off, or with the timer off, and nothing else about a
+> child goes by this path.
+
+**Migration.** `notify_routes_kind_ck` gains `matrix` (and loses nothing).
+`notify_routes` gains `include_digest boolean NOT NULL DEFAULT false` with a
+CHECK that it is false unless the kind is private. `genkan-notify add|set`
+gain `--digest yes|no` and refuse it on ntfy and webhook. `PY_SEND` gains the
+two kinds, reading the server settings from the environment so they never sit
+in the database or on a command line. The `weekly-digest` alert gets a
+three-day horizon on a digest route instead of twelve hours. The Settings and
+Notifications pages say, beside the switch, exactly what the charter text
+above says.
+
+**What Tim must supply**, names only (values in the gitignored files or on
+the route): for email, `GENKAN_SMTP_HOST`, `GENKAN_SMTP_PORT`,
+`GENKAN_SMTP_USER`, `GENKAN_SMTP_PASSWORD`, `GENKAN_SMTP_FROM`,
+`GENKAN_SMTP_TLS`, and the recipient address as the route's target; for
+Matrix, `GENKAN_MATRIX_HOMESERVER`, the room id as the target and the box's
+access token as the route's token. And the decision: whether this household's
+digest may sit in its mailbox at all.
+
+**Tests needed** (test/notify-test.sh already runs a local stand-in server and
+never touches a real address; these extend it):
+
+- a stand-in SMTP server on loopback (Python's standard library can be one)
+  and a stand-in Matrix endpoint: an alert goes out with exactly the wording
+  rules ntfy gets, and a route without `include_digest` sends the Monday
+  message with no digest in it;
+- with `include_digest`: the subject and first lines are the safe wording and
+  name nobody; the digest below names the children and their sites;
+- a self-harm alert and a self-harm watch-list match in the week: the sent
+  digest says "one care thing" and carries neither the domain nor the time,
+  while the Week page and `genkan-report` still show both;
+- `include_digest` is refused on ntfy and webhook, by `genkan-notify` and by
+  the schema;
+- the SMTP password and the Matrix token never appear in `notify_log`, the
+  journal or a command line (a stand-in `python3` first on PATH that records
+  its arguments, as the PIN tests propose);
+- a server that refuses or times out: nothing written to `notify_sent`, the
+  route waits and retries, and the digest still goes when the server comes back
+  within three days, once;
+- the same alert retried after a dropped connection is one Matrix event (same
+  transaction id), and one `Message-ID` by email;
+- the public demo, which has no routes, still sends nothing by either kind.
+
+## A child may suggest a goal, and a parent decides (2026-10-20)
+
+A goal used to be something only a parent could set. A child can now suggest
+one from their own page (`/me`): "no more than 5 hours of video a week", with
+a sentence of why if they like. It follows the chore claim exactly. The child
+asks; the suggestion waits on the parent's Home page under "Waiting for your
+OK"; "Set it" writes the goal as if the parent had typed it, and "Not this
+time" records the answer and sets nothing. Until then nothing changes, and a
+goal never switches anything off in any case.
+
+**Who may ask.** A suggestion is a write in a child's name, so it takes the
+portal's write gate, the same as a job claim: the child's own device, or a PIN
+session only in a household that lets a PIN earn (docs/KIDS-PORTAL.md, "a PIN
+proves who is asking, not whose device this is"). How the child was known is
+kept (`via`), and Home marks a suggestion made by PIN, because a sibling with
+a borrowed PIN is exactly who might type one.
+
+**What holds it.** The database, not only the page: `kids_portal` may insert
+only the asking columns of `goal_proposals`, so it cannot write a status, an
+answer or a goal; `kids_app` may record the answer and may not insert a
+suggestion or change what the child said; a trigger caps suggestions at three
+a child a day, under a per-child lock so two sent together cannot both slip
+in; and one suggestion may wait per thing measured. The yes is one SQL
+statement that writes the goal and the answer together, so a second click
+finds nothing waiting.
+
+**The charter's questions.** What it stores: the goal a child asked for and,
+if they wrote one, up to 200 characters of why, shown escaped on both pages.
+Who reads it: the child (their own, on `/me`) and their parents (Home). When
+it is deleted: not yet by anything, which is the same as `earn_claims`, the
+table it copies. At most three short rows a child a day; a retention rule for
+both belongs in `retention` and `bin/genkan-prune` together.
+
+test/portal-test.sh proves the child's side and the parent's (a throwaway
+dashboard on loopback), test/db-role-test.sh the roles and the cap,
+test/schema-test.sh the table.
+
+## Paying for learning, not just recall (PROPOSED, 2026-10-20)
+
+**Status: proposed. Needs Tim.** Nothing here is built. The working is in
+research/price-learning-2026-10.md; this is the decision it asks for.
+
+**The problem.** LEARN-TO-EARN.md's open question: a pass pays the same
+whether the child already knew it or learned it. The owner's position puts two
+rates on that: recall worth about 15 minutes a day, learning worth about half
+the time spent, so an hour's real work is about half an hour. Today three
+banks a child already knows reach the full 30.
+
+**What Genkan can see.** Not time spent learning: it sees domains, not pages
+(P3), lookups, not reading time. It can see four things that go with learning:
+a bank not yet mastered, its study page opened beforehand, an old mistake now
+put right, and how hard the questions answered right were. The proposal pays
+for that evidence and tells the child so on the result page.
+
+**Proposed, as settings, all off until a household sets them:**
+
+| Rule | Signal | The game a child would play | The cap that stops it | Schema |
+|---|---|---|---|---|
+| **Recall ceiling.** Rounds with no learning signal count towards a lower daily cap (owner's number: 15); rounds with one towards the full cap (30) | the round's own pay breakdown | dress a recall round up as learning | the caps on the rules below | `earn_settings.recall_daily_cap_min` |
+| **First pass** of a bank +5; from the tenth pass the base halves | `quiz_rounds` (passes per child per bank, kept 730 days) | take banks below their year for the bonus | bonus only where the bank's year band reaches the child's year | `earn_settings.first_pass_bonus_min`, `repeat_after_passes` |
+| **Read first** +5 | `quiz_study_visits` | open Read up (which shows the answers) and quiz at once; open every study page once | the visit counts only from 2 hours to 3 days before the round, and pays once | `earn_settings.read_first_bonus_min`; `quiz_study_visits.spent_round_id`; a `retention` row for the table |
+| **A miss put right** +1, at most +3 a round | `quiz_answers` joined to `quiz_rounds` (a miss is bank and question: 40 question ids repeat across banks) | fail a round on purpose to plant misses | a miss counts only from a passed round, the right answer must come a day or more later, and each question pays once ever | new `quiz_question_premiums`, keyed (child, bank, question) |
+| **Difficulty** scales the base, 0.8 to 1.25 | `quiz_answers.difficulty` of the right answers | fail on purpose to get an easy round (this works today, and pays in full) | bounded multiplier; now the easy round pays 0.8 | `earn_settings.difficulty_pricing` |
+
+and `quiz_rounds.pay jsonb`, the breakdown of every round, for the child's
+result page, the parent's pages and the recall ceiling.
+
+**Not proposed: paying from `dns_log`.** It is the owner's own example (an hour
+on Wikipedia) and it cannot carry money: a domain says nothing about the topic,
+a lookup is not time, it is per device not per child, and paying for lookups
+would make browsing a number a child is rewarded for inflating. It stays a
+thing a parent reads.
+
+**What it costs.** A recall-only child earns less than today (15, not 30), on
+purpose, and that is the change a household has to explain to its children, as
+with the social limit. Every number is a starting point, not a measurement:
+look at a fortnight of `quiz_rounds.pay` before trusting any of them.
+
+**The rule for whoever builds it.** Each premium is one sentence on the result
+page that a child would not resent ("+5 because you read up on it
+yesterday"). A rule that needs a paragraph to explain is a puzzle, and a
+puzzle gets solved.
+
+**Tests needed** (test/portal-test.sh already drives rounds through the real
+grading with banks whose right answer says RIGHT):
+
+- recall ceiling: three passes of known banks stop at 15; a first pass after
+  that still pays up to 30;
+- first pass: the bonus once per bank, not for a bank below the child's year,
+  and half price from the tenth pass;
+- read first: a visit one minute before pays nothing, a visit the day before
+  pays once, and the same visit does not pay a second round;
+- misses: a miss from a failed round pays nothing later, one from a passed
+  round pays the next day and not the same day, and never twice;
+- difficulty: a blank round followed by an easy round pays 0.8 of the base;
+- every premium sits inside the daily cap, the result page names each part,
+  and `quiz_rounds.pay` matches what was credited to `time_events`;
+- with every setting NULL, a round pays exactly what it pays today.
+
+## Only a parent's "on" is a release, as the rule already said (2026-10-21)
+
+The 2026-10-03 entry above set the rule: "a safety rule that protects a
+parent's decision must check that the decision was a parent's". The code
+did not quite: the worker's release step counted any unblocked row it had
+not lifted itself (anything but `schedule-lifted`) as a parent turning the
+child back on.
+
+A child who had run out of time before bedtime showed what that let through.
+When the window opens the row is already blocked (`out-of-time`), so the
+worker does not re-block it, but it records the window as its own. At
+midnight the meter lifts out-of-time with `set_by='new-day'`; the next run
+took that for a parent's release and left the child online until morning. A
+quiz passed or a chore approved during bedtime (`earned-back`) did the same,
+which is buying back a bedtime, the thing the table above forbids. No test
+had a bedtime and a non-schedule lift in the same evening.
+
+The release step now requires `set_by='agent'`. After either lift the child is
+put to bed on the next run, a minute later at most. A parent's own "on" still
+holds until morning. In the same review `genkan spend` was found writing
+`out-of-time` over whatever block was on the row, a bedtime included, which
+earning could then lift; it now leaves an existing block alone.
+
+`test/schedule-cli-test.sh` sections 8 and 9 are the regressions ("OUT OF TIME
+AT BEDTIME MUST NOT GET THE NIGHT"), through the real `genkan` and
+`genkan-schedule`. Found by a read-only review of every write to
+`category_state` against this table.
+
+**Not fixed, needs a decision:** a household on the slow lane (`on_timeout =
+slow`) whose child is slowed when bedtime opens is relabelled `bedtime`, and
+the morning lift leaves them unblocked but still slow, which nothing automatic
+then restores. Keeping both facts needs a second label on the row, a schema
+change.
+
+
+## A camera hub on the host (2026-11-16)
+
+Tim asked for it in these words, relayed by the session building the hub:
+Genkan "is also designed to keep your cameras safe, fully under your control,
+and not exposed to the open internet. Go ahead ... get this set up properly and
+locked down." The hub is a separate program on the Genkan box's own host
+(streams through go2rtc, pan and tilt, snapshots, bark alerts), reachable only
+over the tailnet. It needs to start connections to cameras on the island, and
+until now nothing outside the island could: the forward chain's first rule
+drops anything from the island to private space, the camera's replies to the
+host included.
+
+**What is allowed, exactly.** A parent names a camera with
+`genkan iot set <camera> reachable_from_hub yes`. Per device only, no class
+default, and only an active smart device with a reserved address can be
+named (the `hub_camera_ips` view insists). Then the host, and only the host,
+may open TCP 554 (RTSP) and 2020 (ONVIF) to that camera, and the replies to
+those connections come back. The host's address is not typed anywhere: the
+gateway reads it off its own default route every pass, and refuses one that
+points out of kids0. The cameras land in `@hub_cams` through the same
+reconcile loop as every other set, so a failed query leaves the set as it was,
+which on a box that never had a hub is empty.
+
+**The one rule above isolation.** The reply has to pass before
+`iifname kids0 ip daddr $PRIVATE drop`, so it sits above the line the file
+calls absolute. It is as narrow as nft allows: `ct direction reply`, from a
+named camera, from source port 554 or 2020, to the hub's one address.
+Conntrack only has a reply direction for a connection that was accepted the
+other way, and the hub rule is the only way into the island from private space.
+A camera starting anything towards the host, the tailnet or the house is an
+original-direction packet and still meets the drop.
+
+**What it closes while it is there.** The forward chain's policy is accept,
+and nothing stopped a packet from private space (the host, the other
+containers on the gateway's bridge, the house LAN, the tailnet) going INTO the
+island: only the replies died. TCP could not complete, but a one-way datagram
+landed. Now nothing from private space starts a conversation into the island
+except the hub's. The public internet is left where it was, to NAT and to the
+IoT policy, because that is where a parent's deliberately published device
+(`inbound_from_wan`) is decided, and a blanket drop would have broken it.
+`test/firewall-test.sh` shows the datagram landing on the old file.
+
+**In IoT enforce mode** the policy chain drops anything from outside the island
+to a smart device. It now hands the hub's RTSP and ONVIF back to kids.nft
+instead, and only when the loaded firewall has the hub's sets (an older
+kids.nft would reject a rule naming them, and the whole policy with it).
+
+**The record.** Each new hub connection is counted per camera in `@hub_seen`,
+and the gateway writes the new ones to its own log every pass
+(`docker logs genkan-gw | grep 'camera hub'`). Not an nft `log` rule: the
+kernel ignores those from a container's namespace unless the host sets
+`net.netfilter.nf_log_all_netns`, which is host-wide and was left alone.
+
+**The camera watch.** Tim asked, the same evening, that the open RTSP port be
+watched and that anything unusual reach him. A chain of its own, `camwatch`,
+at priority -10, writes down three things about every camera named for the
+hub, and decides nothing: anything other than the hub's RTSP and ONVIF
+reaching for the camera through the gateway (`@cam_probe`, source, camera and
+port), the camera starting anything towards private space (`@cam_inward`),
+and where it talks out to (`@cam_out`, a week). It sits ahead of the IoT
+policy because both that and the forward chain drop the very packets it
+exists to record; the first version, placed in the forward chain, was blind
+in enforce mode, and iot-policy-test caught it. The gateway turns each new
+probe or inward attempt into a `camera` alert, once per source, camera and
+port a day: urgent, except the hub's own address on a port it may not use,
+which is a warning (a hub setting, nearly always). `genkan iot show` prints
+the hub's connections, what was refused, and the busiest places the camera
+talks out to. What it cannot see: a device on the same wifi as the camera
+talks to it directly, never through the gateway. The camera's password is
+the only thing in that path. Outbound destinations are shown, not alerted
+on: without a baseline every new TP-Link server would be an alarm.
+
+**The host route.** The host needs a route to the island through the gateway.
+The NIC warden keeps one (`KIDS_SUBNET` via the gateway's bridge address),
+every pass, because a container restart can move the gateway. A route opens
+nothing by itself; the rules above decide.
+
+**Honest limits.**
+- Any program on the host can be the hub. The firewall sees an address, not a
+  program, and this box runs other projects. The camera's own login is what
+  stands between them and the stream. A host-side rule by user id would
+  narrow it further; it is not built.
+- RTSP must run over TCP (interleaved). RTP over UDP would be the camera
+  starting conversations to the host, which stays refused, so the hub must ask
+  for TCP. ONVIF events must be pulled (PullPoint), not pushed, for the same
+  reason.
+- The camera's own internet is a separate decision. For the Tapo, Tim chose
+  (2026-11-16, relayed) to keep TP-Link's cloud for now, during a 30-day trial
+  of its encrypted cloud service: `internet_out vendor`, which is only enforced
+  when the household's IoT mode is `enforce`, and that mode covers every smart
+  device in the house, not one camera.
+
+Tests: firewall-test 48 to 71 (the hub, the one-way datagram, a device nobody
+named, another container on the bridge, the watch and the gateway's own alert
+code), iot-policy-test 39 to 50 (the hub and the watch in enforce mode),
+schema-test 120 to 122, db-role-test 146 to 149; notify-test, alerts-test and
+container-test unchanged and passing.
+
+### The hub itself, phase one (2026-11-17)
+
+Tim then asked for the whole camera hub to live in this repo rather than as a
+separate project (relayed by personal-assistant-07, which handed it over).
+Phase one is the Cameras page (dashboard/cameras.mjs), the stream server
+(go2rtc, config/cameras/compose.yaml, run by bin/genkan-cameras) and
+test/cameras-test.sh. docs/CAMERAS.md is the how-to. Decisions in it:
+
+- **go2rtc, on the host's network.** It has to come from the one address the
+  gateway lets through, so it cannot sit on a bridge of its own. Every server
+  it has is switched off except its API, on 127.0.0.1, behind a password.
+- **go2rtc 1.9.12 or later, with `local_auth: true`.** Checked on this box:
+  1.9.9 and 1.9.10 answered requests from localhost with no password, or the
+  wrong one, whatever the config said, and this box runs other people's
+  projects. 1.9.12 refuses them.
+- **Fragmented MP4 for the live view, not MJPEG or WebRTC.** Plays in a plain
+  `<video>`, needs no re-encoding (MJPEG would cost a CPU core per viewer), and
+  passes through the dashboard's existing proxy without WebSockets or a UDP
+  port. A second or two of delay is the price.
+- **Nothing kept.** The stream and the snapshot are piped to the browser with
+  `cache-control: no-store` (go2rtc's own caching header is not passed on).
+  No recording, no thumbnails on disk.
+- **ONVIF spoken directly**, three SOAP calls with a WS-Security digest, to the
+  camera's own address only: a service address the camera hands back is used
+  for its path, so a camera cannot point the dashboard at another machine.
+- **Logins keyed by MAC** in secrets.env, read as data, never sourced, never
+  printed: every output of genkan-cameras masks them raw and URL-encoded,
+  because a failing stream logs the URL it tried, login included.
+- **The live view is a GET**, like every other page: the tailnet is the
+  perimeter for reading, and anyone who can open the dashboard can watch. The
+  controls are POSTs behind the token and the cross-site guard.
+
+Not built: bark alerts, chat control, the Yi outdoor camera, the lock.
+
+### Bark alerts, phase two (2026-11-17)
+
+`genkan iot set <camera> bark_alerts yes` asks `genkan-barkwatch`
+(config/cameras/barkwatch/) to listen. Decisions in it:
+
+- **The sound comes from go2rtc's API** (`stream.mp4?mp4=flac`), behind its
+  password, sharing go2rtc's single connection to the camera with the live view:
+  a Tapo serves only a couple of streams at once. Not go2rtc's RTSP server:
+  checked here, 1.9.12 lets any local program into that whatever password it is
+  given, so it stays off.
+- **YAMNet, on this box.** Google's open sound classifier (Apache 2.0), about
+  4 MB, fetched at build time and checked against a pinned SHA-256. On the ESC-50
+  recordings used by the test, the dog scores 0.85 to 0.94 in the second it
+  barks and birdsong never passes 0.06, so a second counts at 0.3. Dog, Bark,
+  Yip and Bow-wow count; a whimper does not.
+- **"Sustained" means a barking minute (three barking seconds) five minutes in a
+  row**, then one alert and none from that camera for an hour. A gap in the sound
+  starts the count again. These are the personal-assistant session's suggested
+  numbers, not Tim's; they are settings.
+- **Nothing kept.** Sound is decoded and scored in memory and dropped; only the
+  per-minute counts live, in memory.
+- **PyAV, not ffmpeg.** The same decoding with no apt packages: the image went
+  from 1 GB to about 500 MB.
+- **A warning, not urgent**, so quiet hours hold it until morning.
+
+Found on the way: on a freshly installed database `kids_app` could not add an
+alert, so every gateway alert (the segment guard, a failed reconcile, the new
+camera watch) failed silently on a new household. The live box had the grant
+from an old manual step. grants.sql now gives kids_app SELECT, INSERT and
+UPDATE on alerts, and db-role-test holds it.
+
+### A review of all three, and what changed (2026-11-17)
+
+An adversarial read of the hub, the watch and the bark listener found, and this
+fixed:
+- **The watch could hold up bedtimes.** A device using a camera's address and
+  scanning the house network wrote one tuple per port, and the gateway raised
+  one alert per tuple, each a database round trip, inside the reconcile loop.
+  Now the sets are capped (4096), alerts are grouped (per source and camera, or
+  per camera reaching inward, a day), at most three a pass, and the watch runs
+  beside the loop, not in it. 300 tuples: one alert, 52 ms.
+- **Address theft.** The gateway pins each hub camera's address to the MAC in
+  its devices row (a permanent neighbour entry), so a device that takes the
+  address never receives the hub's connections or its login. The NIC warden
+  pins the host's address inside the gateway to the host's own bridge MAC, so
+  a container on the shared bridge cannot collect the hub's replies. The hub
+  rules also refuse anything arriving from kids0. Not done: a Docker network of
+  the gateway's own; Tim judged the remaining in-house risk not worth it.
+- **DNS rebinding.** The dashboard now refuses a Host it does not answer to
+  (its address, loopback, this machine's name, `*.ts.net`, `DASH_HOSTS`), so a
+  web page cannot read it, or the cameras, through a name of its own. Older
+  than the hub; the hub made it matter.
+- **Least privilege.** The bark listener gets its own role, `kids_bark`.
+  `kids_app` may add an alert and mark one seen, nothing more (grants.sql now
+  revokes the old table-wide rights a household box can carry, and
+  schema-goals.sql granted UPDATE on the whole table; both narrowed).
+- **Smaller:** invalid-state packets from private space are dropped as well as
+  new ones; the compose project is named, so `--remove-orphans` can only touch
+  Genkan's containers; go2rtc's password must be YAML-safe and a camera's name
+  is cleaned in SQL, so neither can add a line to go2rtc's config; live views
+  are capped at four per camera; a failed bark alert is retried; a direction
+  borrowed from JavaScript itself is refused.
+
+### The page, made like the camera's own app (2026-11-17)
+
+Tim asked for the Tapo app's experience: full quality and 720p, sound, pan and
+tilt "and everything". The Cameras page now has both streams (go2rtc serves
+`cam<id>` from stream1 and `cam<id>_sd` from stream2, each opened only while
+watched; the bark listener uses the smaller one), sound (FLAC in the MP4, with
+a no-sound fallback for a browser that cannot play it), a round pad that moves
+while held and stops on release (the dashboard stops the camera itself
+GENKAN_CAMERA_HOLD_MS after the last "keep moving", so a closed tab cannot
+leave it turning), and the camera's own saved positions over ONVIF. Talk-back
+is not built: a Tapo does it over its own protocol, not ONVIF.
+
+The dashboard's nine pills became one menu (Tim, the same night: "a burger
+menu with everything in it and nice icons"), with an inline-SVG icon per page
+and the current page named in the top bar. It is a details element, so it
+needs no script to open.
+
+### First live run: the camera wants a local caller (2026-11-17)
+
+On the first deploy the host's SYNs reached the camera and nothing came back:
+a Tapo ignores a caller from outside its own subnet. The gateway now
+masquerades the hub's RTSP and ONVIF connections as its own island address
+(192.168.60.1), only those, in postrouting. The reply is un-NATed before the
+forward chain, so it still meets the narrow reply rule there. The camera watch
+and every other rule are unchanged; firewall-test checks what the camera sees.
+
+### The kids' adapter mangled forwarded checksums (2026-11-17)
+
+The same first live run, after the NAT fix: the gateway itself could reach the
+camera, the host through the gateway could not, and tcpdump showed the SYN
+leaving kids0 with nothing back. Turning off transmit checksum offload on the
+USB adapter (`ethtool -K kids0 tx off`) fixed it at once: packets that started
+on this host crossed the bridge with their checksum still to be filled in, and
+the adapter's offload did not fill it in correctly once forwarded. The NIC
+warden now keeps offload off on kids0 every pass (a replug or a new gateway
+container resets it). Internet traffic to the island already carries complete
+checksums, so it costs only the host's own connections; the speed test is the
+check that it has not cost the children anything.
+
+### The first camera alert was the Tapo app (2026-11-17)
+
+Minutes after the deploy the watch raised an urgent alert: the camera had
+tried two high UDP ports on 192.168.50.26, which is Tim's own phone on the
+house wifi, 17 small packets each. That is the Tapo app opening a direct
+peer-to-peer link to the camera; the isolation refused it and the app went
+through TP-Link's cloud, as designed. A camera's UDP to a high port inside the
+house is now recorded apart (`@cam_p2p`, shown by `genkan iot show`) and not
+alerted. TCP inward, or UDP to a port below 1024, is still urgent: that is a
+camera knocking on doors.
+
+### Bark alerts by bout, set per camera (2026-11-17)
+
+Tim: five minutes was too long and "no more than one an hour is not correct";
+he wants to know when they are barking a lot, and a settings page. The rule is
+now a bout: two barking minutes in a row start it and alert, a reminder every
+ten minutes while it carries on, ten quiet minutes end it. No hourly cap. Every
+number is a per-camera policy field (`bark_*` on device_policy, defaults in
+device_policy_effective), set on the new Camera settings page, which writes
+only through `genkan iot set`, or from the CLI. "Come through during quiet
+hours" sends it as urgent. The listener rereads them every minute.
+
+### Texts and WhatsApp through a command route (2026-11-17)
+
+Tim asked for barks and camera events by SMS or WhatsApp, through the SMS
+gateway already on this box, until the dashboard can push to his phone itself.
+Rather than teach genkan-notify one gateway's API (and name a commercial
+product in a public repo), there is now a generic `command` route kind: a
+program in /etc/genkan/notify.d sends the message its own way. genkan-notify
+runs as root, so the program must be a real, owner-only file in that root-owned
+folder, runs as its owner, gets the message only in its environment, and is
+re-checked at every send. The household's own sender lives outside the repo.
+notify-test 57 to 64.
+
+### The live view over a WebSocket, and a page like the Tapo app (2026-11-17)
+
+The plain MP4 view lagged seconds behind the Tapo app, and jumping it to the
+newest frame made the browser restart the download (a few seconds of video,
+then a stall, over and over; reverted). The view is now go2rtc's MSE over a
+WebSocket, proxied by the dashboard at /cameras/<id>/ws with go2rtc's password
+added there: MediaSource can sit on the newest frame (about half a second
+behind, checked in Chromium on a test pattern), trims what it has played, and
+reconnects. A WebSocket is outside the same-origin rules, so the Origin must
+be the dashboard and the Host one it answers to; a browser with no
+MediaSource gets the plain MP4. The page follows Tim's screenshots of the
+Tapo app: overlays on the picture, an icon row, the round pad, saved
+positions, and in full screen a back arrow, a pull-out strip and a
+see-through joystick. Record, talk and call say they are not built yet.
+Found on the way: the page's script ran before the dashboard's own and left
+the saved positions empty; it now starts after the page has loaded.
+cameras-test 83 (the WebSocket's handshake, password, and refusals).
+
+### The dashboard as a phone app, with web push (2026-11-17)
+
+Tim asked for the dashboard installable on his phone, with its own push
+notifications. A manifest and a small service worker (it caches nothing: a
+stale Genkan page is worse than none) make it an app; web push is a new route
+kind, `webpush`, one route per phone, so severity, quiet hours, never-twice and
+the rate all apply. The sender is Node's own crypto (RFC 8291 encryption,
+RFC 8292 VAPID), no dependency, installed by deploy beside the other workers.
+The encryption is checked by a stand-in phone decrypting it in the test.
+Decisions in it: a subscription endpoint must be https on a known push
+service (an open endpoint would let a subscriber make this box POST to the
+gateway, the database or the house LAN); a phone that unsubscribes is removed
+the first time its push service says 404 or 410; the endpoint is never shown;
+a webpush route cannot be made by hand. What leaves the house is an encrypted
+message to the phone's push service, which learns only that something was
+sent. Needs a VAPID key pair in secrets.env, once (`node dashboard/webpush.mjs
+keys`). webpush-test 25.
+
+### Motion alerts from the camera's own detection (2026-11-17)
+
+Tim wanted motion alerts as an option, and asked whether reading the SD card or
+comparing stills every second would be the efficient way. Neither: the Tapo
+already detects motion, people, pets and vehicles, and says so over ONVIF
+events (checked on the camera: PullPoint supported; Motion, People, Tamper,
+Intrusion, LineCross and a TP-Link smart event offered). The dashboard holds
+one PullPoint subscription per camera with motion alerts on, renews it, and
+raises one `motion` alert when a chosen detector turns true, then nothing from
+that camera for its gap. No video is decoded here, and nothing is kept. Each
+detector is read generically from its `Is<Kind>` item, so a camera's own
+smart events count without naming them. The subscription's address is used
+for its path only, at the camera's own address. cameras-test 89.
+
+### Recording on motion, and a cloud copy the household owns (2026-11-17)
+
+Tim asked for motion-triggered recording, a 14 day loop, and a copy in R2 or
+Google Drive "so if they bashed and stole the camera straight away, it would go
+up to the cloud". Decisions:
+
+- **The dashboard records, not go2rtc.** It reads go2rtc's 720p stream (the one
+  barkwatch already holds, so no extra camera connection; the Tapo app copes
+  badly with more) through a pipe into ffmpeg, so go2rtc's password is never on
+  a command line. 2K would mean a second connection all day: left for later.
+- **A memory buffer gives the seconds before.** Pieces are cut every 6 seconds
+  into a tmpfs and dropped unless a clip wants them, so nothing outside a clip
+  touches the disk.
+- **The camera's own detection decides**, read from the motion watch's
+  PullPoint subscription (state, not just alerts), the same "what counts" as
+  motion alerts. A detector stuck on for ten minutes is taken as stuck.
+- **R2, not Google Drive**: plain S3 with a key scoped to one bucket, no OAuth
+  refresh tokens on the box, 10 GB free. Any S3 store works. Signing is our own
+  SigV4 (no dependency), checked byte for byte against botocore in the test.
+- **Encrypted before it leaves (age).** Footage of children should not be
+  readable by the storage provider, or by anyone holding the Cloudflare
+  account's broad API token (which this box's other agents use). Only the
+  public half of the key is on the box; the parent keeps the private half.
+- **Sent as made, oldest first**, so a smashed camera has sent all but its
+  last seconds, and the approach (the seconds before) goes first.
+- **Two clocks.** record_keep_days (box, 14, up to 60) and record_cloud_days
+  (cloud, 30, up to 365): Tim wants a month away to be one setting. The cloud
+  is pruned from the box's own list of what it sent, by signed DELETE.
+- **Playback after the Tapo app and Frigate**: player, day chips, a 24 hour
+  timeline coloured by what was seen, filter chips, thumbnails, play all.
+
+recording-test 37; cameras-test 89.
+
+### The camera's app attempts: quiet for a peer or two, an alarm for a spread (2026-11-17)
+
+Tim's home page carried an urgent alert: the Main area camera "tried to start
+a connection" to his own phone on a high UDP port. That alert came at 01:38,
+before the 01:46 change that files a camera's high-port UDP to private space
+under cam_p2p, unalerted. The brief was to go further and quiet only peers
+the camera had first heard from, learned from the phone's own packets. That
+cannot work here: the phone never reaches the camera through the gateway (the
+house router has no route to the kids' network; nothing has ever landed in
+cam_probe from it). The Tapo cloud hands the camera the phone's LAN address
+and the camera tries it, so there is no reply to learn from. What was done
+instead keeps the safety the brief asked for: high-port UDP to one, two or
+three house machines in a day stays quiet (still refused), and a camera that
+reaches more than three different machines that way raises one urgent alert
+a day, because no app does that and a scan dressed as one would. TCP and low
+ports alert exactly as before. firewall-test 82.
+
+### Several cameras, named, and added from the box (2026-11-17)
+
+Tim is buying an outdoor front door camera and another indoor one, and wants
+the dashboard to handle several like the camera apps do. Cameras opens on a
+tile per camera (a still from the 720p stream every 10 seconds, so tiles cost
+no 2K connections; badges for recording, motion and a missing login), each
+opening a live view with name buttons to switch; playback switches the same
+way. Names are set in Camera settings through `genkan name`, and the gateway's
+camera watch now names the camera with its address. A camera seen on the
+network but not on the hub is offered with `genkan-cameras add <address>`,
+which takes the camera account login at the box's terminal: a web form that
+accepts camera passwords would be a new thing to attack, and adding a camera
+is rare. The dashboard re-reads camera logins from secrets.env when it
+changes (as data, never run), so an added camera works without a restart.
+Recordings moved to a drive of their own (GENKAN_RECORDINGS_DIR); the recorder
+never creates that folder, so an unmounted drive records nothing rather than
+filling the system disk. A Tapo hangs up a PullMessages wait past about 10
+seconds (found on the live camera), so motion is asked for every 5.
+cameras-test 100, recording-test 40, firewall-test 83, container-test 37.
+
+### Recording that recovers on its own (2026-11-17)
+
+A review of the recorder found it assumed nothing would go wrong. A hub
+restarted mid-stream left ffmpeg waiting for ever, with no error on the page;
+it now ends the input when the stream closes, and a watchdog restarts a
+stream that makes no new piece for 30 seconds. A clip cut off by a dashboard
+restart (or by recording being switched off mid-clip) was never joined, so it
+sat invisible until its days ran out; prune now joins any pieces with no clip
+and no recorder working on them, three tries at most. A clip that could not be
+read (a drive pulled mid-play) crashed the whole dashboard, and every seek
+left a file open; clips are now served with pipeline. During a store outage
+each minute's prune queued every waiting piece again, so retries multiplied
+and the "waiting" count ran high; one set now holds every piece that is
+queued, going up or waiting, so each is tried once at a time. The cloud's list
+was rewritten from a copy read before the deletes, losing pieces that went up
+meanwhile (left in the bucket for ever); it is now read again and only the
+deleted rows leave. A clip deleted while the store was busy is marked due
+first, so the minute's prune finishes the job. deploy.sh makes the recordings
+folder only on a drive other than the system disk, since an unplugged drive
+leaves its empty mount point behind. recording-test 55, cameras-test 101.
+
+### Phone push and camera setup, after a review (2026-11-17)
+
+A second review, of web push and genkan-cameras, found no crypto errors but
+seven real problems. Camera and cloud passwords went to python3 and curl as
+arguments, readable by any user on the box in /proc; they now travel in the
+environment or on stdin. secrets.env was truncated before it was rewritten,
+so a full disk would have left every kids-* unit an empty file; it is written
+beside and renamed. A camera password changed with `genkan-cameras add` lost
+to the one the dashboard started with, so pan, tilt and the motion watch went
+on trying the old one (and could lock the camera's account); the file now
+wins. Grid stills were fetched afresh for every phone every 10 seconds with no
+timeout; one fetch per camera now serves everyone for 8 seconds, and a camera
+that does not answer gives up after 8. A phone key of the right shape but off
+the curve was accepted and then failed every alert with a stack trace; it is
+refused at sign-up, and nothing in the sender can throw. Removing a phone's
+route left its sign-up (the card still said "Signed up"), a phone's route
+could be given a web address, and a sign-up made with an old VAPID key was
+reused for ever; all three are closed.
+
+Not changed, because it is a decision and not a bug: every page hands its
+visitor the control token, so the tailnet is the whole boundary, for alerts as
+for controls (docs/NOTIFICATIONS.md says so). Sharing the dashboard with anyone
+needs per-person identity first. cameras-test 108, webpush-test 26,
+notify-api-test 20; every new check fails on the code before it.
+
+### The camera watch and the bark listener, after a review (2026-11-17)
+
+A third review found no injection path and nothing that weakens the firewall,
+but six real faults. The camera watch keyed "said today" on the UTC date while
+the firewall's sets keep an entry a day from its last packet, so everything
+still in them was alerted a second time at UTC midnight (13:00 here); a key
+now carries the time it was said and is said again only 24 hours later. It
+also marked an alert as said before the database took it, so a blip lost it;
+alert() now reports whether the insert worked, and the key is kept only then.
+A camera sweeping one machine's high UDP ports counted as one peer and stayed
+quiet, and could fill cam_p2p so no later peer was ever counted; more than
+CAM_P2P_PORTS (64) ports on one machine in a day is now its own urgent alert
+(the live camera used 6 and 4 on its two peers). camname got a hard timeout.
+The bark listener gave times in UTC (the slim image has no zone; compose now
+mounts the box's), ignored docker stop while listening (a lambda whose list
+was truthy, so sys.exit never ran), and was started only if a camera already
+had bark alerts on, so switching them on later started nothing; it now comes
+up with the hub whenever it has a database login, and idles. firewall-test
+86, container-test 37, barkwatch-test 20; each new check fails on the old code.

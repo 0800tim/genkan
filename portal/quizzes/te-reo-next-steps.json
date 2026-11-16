@@ -1,0 +1,783 @@
+{
+  "id": "te-reo-next-steps",
+  "title": "Te Reo Māori, Next Steps",
+  "emoji": "🌱",
+  "suggested_age_min": 8,
+  "subject": "languages",
+  "year_from": 4,
+  "year_to": 10,
+  "year_note": "Follows on from Te Reo Māori, Beginners: more numbers, the rest of the week, the body, whānau, nature and classroom phrases, then a little grammar. Written for about age 8 (Year 4) and up, because a learner can be any age.",
+  "minutes_per_pass": 10,
+  "pass_mark": 8,
+  "questions_per_round": 10,
+  "source_note": "DRAFT, NOT YET REVIEWED BY A FLUENT SPEAKER (2026-10-03). Every headword was checked against Te Aka Māori Dictionary (maoridictionary.co.nz) on 2026-10-03, which is how two were corrected: the plural tuāhine takes a macron, and 'pō mārie' was left out because Te Aka marks it as a modern usage some native speakers do not use. 'Mōrena' and 'hōiho' were left out because the dictionary's first sense is something else. Per the curriculum runbook, language content ships only after review by a fluent speaker.",
+  "questions": [
+    {
+      "id": "trn-001",
+      "prompt": "What is 'ono' in English?",
+      "choices": [
+        "Six",
+        "Seven",
+        "Eight",
+        "Nine"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Ono is six: tahi, rua, toru, whā, rima, ono."
+    },
+    {
+      "id": "trn-002",
+      "prompt": "What is 'whitu' in English?",
+      "choices": [
+        "Five",
+        "Seven",
+        "Nine",
+        "Three"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Whitu is seven, the number after ono."
+    },
+    {
+      "id": "trn-003",
+      "prompt": "What is 'waru' in English?",
+      "choices": [
+        "Eight",
+        "Two",
+        "Six",
+        "Ten"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Waru is eight."
+    },
+    {
+      "id": "trn-004",
+      "prompt": "What is 'iwa' in English?",
+      "choices": [
+        "Four",
+        "Seven",
+        "Nine",
+        "Ten"
+      ],
+      "answer_index": 2,
+      "difficulty": 1,
+      "explanation": "Iwa is nine, one before tekau."
+    },
+    {
+      "id": "trn-005",
+      "prompt": "How do you say 11 in te reo Māori?",
+      "choices": [
+        "Tekau mā tahi",
+        "Tahi tekau",
+        "Rua tekau",
+        "Tekau tahi mā"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Eleven is tekau mā tahi: ten and one more."
+    },
+    {
+      "id": "trn-006",
+      "prompt": "How do you say 15 in te reo Māori?",
+      "choices": [
+        "Rima tekau",
+        "Tekau mā rima",
+        "Tekau rima",
+        "Rima mā tekau"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Fifteen is tekau mā rima, ten and five. Rima tekau would be fifty."
+    },
+    {
+      "id": "trn-007",
+      "prompt": "What number is 'rua tekau'?",
+      "choices": [
+        "12",
+        "2",
+        "20",
+        "200"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "Rua tekau is two tens, which is twenty."
+    },
+    {
+      "id": "trn-008",
+      "prompt": "What number is 'rua tekau mā whā'?",
+      "choices": [
+        "24",
+        "42",
+        "14",
+        "204"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Two tens and four more: twenty-four."
+    },
+    {
+      "id": "trn-009",
+      "prompt": "What number is 'toru tekau'?",
+      "choices": [
+        "13",
+        "30",
+        "3",
+        "300"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Toru tekau is three tens, thirty."
+    },
+    {
+      "id": "trn-010",
+      "prompt": "How do you say 100 in te reo Māori?",
+      "choices": [
+        "Tekau tekau",
+        "Kotahi rau",
+        "Kotahi mano",
+        "Tahi tekau"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "One hundred is kotahi rau. A thousand is kotahi mano."
+    },
+    {
+      "id": "trn-011",
+      "prompt": "What day is 'Rātū'?",
+      "choices": [
+        "Tuesday",
+        "Thursday",
+        "Saturday",
+        "Monday"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Rātū is Tuesday, the day after Rāhina."
+    },
+    {
+      "id": "trn-012",
+      "prompt": "What day is 'Rāapa'?",
+      "choices": [
+        "Friday",
+        "Wednesday",
+        "Sunday",
+        "Tuesday"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Rāapa is Wednesday, the middle of the school week."
+    },
+    {
+      "id": "trn-013",
+      "prompt": "What day is 'Rāpare'?",
+      "choices": [
+        "Monday",
+        "Saturday",
+        "Thursday",
+        "Wednesday"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Rāpare is Thursday."
+    },
+    {
+      "id": "trn-014",
+      "prompt": "What day is 'Rāmere'?",
+      "choices": [
+        "Friday",
+        "Tuesday",
+        "Sunday",
+        "Thursday"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Rāmere is Friday, the last school day of the week."
+    },
+    {
+      "id": "trn-015",
+      "prompt": "What day is 'Rāhoroi'?",
+      "choices": [
+        "Monday",
+        "Wednesday",
+        "Friday",
+        "Saturday"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "Rāhoroi is Saturday. Rātapu, Sunday, comes after it."
+    },
+    {
+      "id": "trn-016",
+      "prompt": "What colour is 'kākāriki'?",
+      "choices": [
+        "Green",
+        "Purple",
+        "Brown",
+        "Grey"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Kākāriki is green, and it is also the name of a small green native parakeet."
+    },
+    {
+      "id": "trn-017",
+      "prompt": "What colour is 'karaka'?",
+      "choices": [
+        "Pink",
+        "Orange",
+        "Blue",
+        "White"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Karaka is orange. It is also the name of a tree with orange berries."
+    },
+    {
+      "id": "trn-018",
+      "prompt": "What colour is 'parauri'?",
+      "choices": [
+        "Yellow",
+        "Dark brown",
+        "Light blue",
+        "Silver"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Parauri is dark brown, like chocolate."
+    },
+    {
+      "id": "trn-019",
+      "prompt": "What does 'upoko' mean?",
+      "choices": [
+        "Head",
+        "Hand",
+        "Knee",
+        "Back"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Upoko is the head."
+    },
+    {
+      "id": "trn-020",
+      "prompt": "What does 'ringa' mean?",
+      "choices": [
+        "Foot",
+        "Hand or arm",
+        "Ear",
+        "Mouth"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Ringa is the hand or arm. Ringa raupā, a calloused hand, means a hard worker."
+    },
+    {
+      "id": "trn-021",
+      "prompt": "What does 'waewae' mean?",
+      "choices": [
+        "Leg or foot",
+        "Shoulder",
+        "Tooth",
+        "Hair"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Waewae is the leg or foot."
+    },
+    {
+      "id": "trn-022",
+      "prompt": "What does 'niho' mean?",
+      "choices": [
+        "Eye",
+        "Tongue",
+        "Tooth",
+        "Neck"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Niho is a tooth."
+    },
+    {
+      "id": "trn-023",
+      "prompt": "What does 'waha' mean?",
+      "choices": [
+        "Nose",
+        "Mouth",
+        "Chin",
+        "Cheek"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Waha is the mouth."
+    },
+    {
+      "id": "trn-024",
+      "prompt": "What does 'arero' mean?",
+      "choices": [
+        "Tongue",
+        "Lip",
+        "Throat",
+        "Tooth"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Arero is the tongue."
+    },
+    {
+      "id": "trn-025",
+      "prompt": "What does 'makawe' mean?",
+      "choices": [
+        "Eyebrows",
+        "Skin",
+        "Hair of the head",
+        "Fingernails"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "Makawe is the hair on your head."
+    },
+    {
+      "id": "trn-026",
+      "prompt": "What does 'tamariki' mean?",
+      "choices": [
+        "Grandparents",
+        "Children",
+        "Cousins",
+        "Uncles"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Tamariki are children. One child is a tamaiti."
+    },
+    {
+      "id": "trn-027",
+      "prompt": "What is a 'kuia'?",
+      "choices": [
+        "A young girl",
+        "An older woman or grandmother",
+        "A baby",
+        "A teacher"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "A kuia is an elderly woman, often a grandmother and a respected elder."
+    },
+    {
+      "id": "trn-028",
+      "prompt": "What is a 'koroua'?",
+      "choices": [
+        "An older man or grandfather",
+        "A young boy",
+        "A visitor",
+        "A fisherman"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "A koroua is an elderly man, often a grandfather."
+    },
+    {
+      "id": "trn-029",
+      "prompt": "What is a 'mokopuna'?",
+      "choices": [
+        "A great-aunt",
+        "A grandchild",
+        "A godparent",
+        "A neighbour"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "A mokopuna is a grandchild, and can mean descendants more widely."
+    },
+    {
+      "id": "trn-030",
+      "prompt": "A girl's brother is her...",
+      "choices": [
+        "Tuakana",
+        "Teina",
+        "Tungāne",
+        "Tuahine"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "Tungāne is a brother of a female. Tuakana and teina are siblings of the same gender."
+    },
+    {
+      "id": "trn-031",
+      "prompt": "A boy's sister is his...",
+      "choices": [
+        "Tuahine",
+        "Tungāne",
+        "Kuia",
+        "Tuakana"
+      ],
+      "answer_index": 0,
+      "difficulty": 4,
+      "explanation": "Tuahine is a sister of a male. The plural, sisters, is tuāhine."
+    },
+    {
+      "id": "trn-032",
+      "prompt": "What does 'maunga' mean?",
+      "choices": [
+        "River",
+        "Mountain",
+        "Beach",
+        "Forest"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Maunga is a mountain."
+    },
+    {
+      "id": "trn-033",
+      "prompt": "What does 'awa' mean?",
+      "choices": [
+        "River",
+        "Lake",
+        "Sea",
+        "Hill"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Awa is a river or stream. You can hear it in names like Awatere."
+    },
+    {
+      "id": "trn-034",
+      "prompt": "What does 'moana' mean?",
+      "choices": [
+        "Sky",
+        "Sea or ocean",
+        "Island",
+        "Sand"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Moana is the sea or a large body of water."
+    },
+    {
+      "id": "trn-035",
+      "prompt": "What does 'roto' mean in a place name like Rotorua?",
+      "choices": [
+        "Hill",
+        "Lake",
+        "Cave",
+        "Beach"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Roto is a lake, so Rotorua can be read as roto plus rua: the second lake."
+    },
+    {
+      "id": "trn-036",
+      "prompt": "What does 'rākau' mean?",
+      "choices": [
+        "Tree or wood",
+        "Rock",
+        "Flower",
+        "Grass"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Rākau is a tree, a stick or wood."
+    },
+    {
+      "id": "trn-037",
+      "prompt": "What does 'whenua' mean?",
+      "choices": [
+        "Weather",
+        "Land",
+        "Water",
+        "Fire"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Whenua is land. Tangata whenua are the people of the land."
+    },
+    {
+      "id": "trn-038",
+      "prompt": "What does 'whetū' mean?",
+      "choices": [
+        "Sun",
+        "Moon",
+        "Star",
+        "Cloud"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Whetū is a star. Stars guided Māori navigators across the Pacific."
+    },
+    {
+      "id": "trn-039",
+      "prompt": "What does 'kapua' mean?",
+      "choices": [
+        "Cloud",
+        "Snow",
+        "Thunder",
+        "Rainbow"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Kapua is a cloud."
+    },
+    {
+      "id": "trn-040",
+      "prompt": "What is a 'kurī'?",
+      "choices": [
+        "Cat",
+        "Dog",
+        "Bird",
+        "Fish"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Kurī is a dog."
+    },
+    {
+      "id": "trn-041",
+      "prompt": "What is a 'ngeru'?",
+      "choices": [
+        "Cat",
+        "Horse",
+        "Mouse",
+        "Sheep"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Ngeru is a cat."
+    },
+    {
+      "id": "trn-042",
+      "prompt": "What does 'ika' mean?",
+      "choices": [
+        "Bird",
+        "Fish",
+        "Insect",
+        "Eel"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Ika is a fish. Te Ika-a-Māui, the fish of Māui, is the North Island."
+    },
+    {
+      "id": "trn-043",
+      "prompt": "What does 'manu' mean?",
+      "choices": [
+        "Bird",
+        "Tree",
+        "Butterfly",
+        "Lizard"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Manu is a bird. Te reo has many words for particular birds, like tūī, kererū and kiwi."
+    },
+    {
+      "id": "trn-044",
+      "prompt": "What does 'Haere mai' mean?",
+      "choices": [
+        "Go away",
+        "Welcome, come here",
+        "Sit down",
+        "Be quiet"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Haere mai means welcome, or come here."
+    },
+    {
+      "id": "trn-045",
+      "prompt": "What does 'Ka kite anō' mean?",
+      "choices": [
+        "See you again",
+        "Good luck",
+        "Thank you",
+        "Good morning"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Ka kite anō means see you again. People often say ka kite for short."
+    },
+    {
+      "id": "trn-046",
+      "prompt": "A teacher says 'Whakarongo mai'. What should you do?",
+      "choices": [
+        "Stand up",
+        "Listen",
+        "Write",
+        "Go outside"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Whakarongo mai means listen to me."
+    },
+    {
+      "id": "trn-047",
+      "prompt": "A teacher says 'Titiro mai'. What should you do?",
+      "choices": [
+        "Look this way",
+        "Sit down",
+        "Be careful",
+        "Line up"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Titiro mai means look at me."
+    },
+    {
+      "id": "trn-048",
+      "prompt": "What does 'Kia tūpato' mean?",
+      "choices": [
+        "Hurry up",
+        "Well done",
+        "Be careful",
+        "Good night"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Kia tūpato means be careful."
+    },
+    {
+      "id": "trn-049",
+      "prompt": "What does 'Kia kaha' mean?",
+      "choices": [
+        "Be strong",
+        "Be quiet",
+        "Be quick",
+        "Be kind"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Kia kaha means be strong, or keep going."
+    },
+    {
+      "id": "trn-050",
+      "prompt": "What does 'aroha' mean?",
+      "choices": [
+        "Anger",
+        "Love and compassion",
+        "Hunger",
+        "Tiredness"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Aroha is love, compassion and care for others."
+    },
+    {
+      "id": "trn-051",
+      "prompt": "How do you say 'My name is Mere' in te reo Māori?",
+      "choices": [
+        "Ko Mere tōku ingoa",
+        "Mere ko ingoa tōku",
+        "Tōku Mere ko ingoa",
+        "Ingoa ko Mere"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Ko ... tōku ingoa means my name is ..., with your name in the gap."
+    },
+    {
+      "id": "trn-052",
+      "prompt": "What does 'Kei hea?' ask?",
+      "choices": [
+        "Who?",
+        "When?",
+        "Where?",
+        "Why?"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "Kei hea? asks where something is right now."
+    },
+    {
+      "id": "trn-053",
+      "prompt": "What does 'Ngā mihi' mean at the end of a message?",
+      "choices": [
+        "Hurry up",
+        "Thanks and regards",
+        "Good morning",
+        "See you tomorrow"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Ngā mihi sends thanks, greetings and good wishes, a common way to sign off."
+    },
+    {
+      "id": "trn-054",
+      "prompt": "'Te whare' means 'the house'. How do you say 'the houses'?",
+      "choices": [
+        "Te whare",
+        "Ngā whare",
+        "Ngā wharei",
+        "Te wharenga"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "Te means the (one), ngā means the (many). The noun itself usually stays the same."
+    },
+    {
+      "id": "trn-055",
+      "prompt": "Which word means 'the' when there is more than one thing?",
+      "choices": [
+        "Te",
+        "He",
+        "Ngā",
+        "Ko"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "Ngā is the plural the: ngā tamariki, the children."
+    },
+    {
+      "id": "trn-056",
+      "prompt": "In 'He kurī tēnei', what does 'he' mean?",
+      "choices": [
+        "The",
+        "A, or some",
+        "This",
+        "My"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "He means a or some, so he kurī tēnei is this is a dog."
+    },
+    {
+      "id": "trn-057",
+      "prompt": "Which word is the plural, 'sisters of a male', with a long vowel?",
+      "choices": [
+        "Tuahine",
+        "Tuāhine",
+        "Tuahinē",
+        "Tūahine"
+      ],
+      "answer_index": 1,
+      "difficulty": 5,
+      "explanation": "Tuāhine, with the macron, is the plural. The singular, one sister, is tuahine."
+    },
+    {
+      "id": "trn-058",
+      "prompt": "In te reo Māori, where does the describing word usually go?",
+      "choices": [
+        "Before the noun",
+        "After the noun",
+        "At the end of the sentence",
+        "It is not used"
+      ],
+      "answer_index": 1,
+      "difficulty": 5,
+      "explanation": "Describing words usually follow the noun: he whare nui, a big house."
+    },
+    {
+      "id": "trn-059",
+      "prompt": "'He whare nui' means what?",
+      "choices": [
+        "A big house",
+        "Many houses",
+        "A new house",
+        "The house is near"
+      ],
+      "answer_index": 0,
+      "difficulty": 5,
+      "explanation": "Whare is house and nui is big, and nui comes after whare."
+    }
+  ]
+}

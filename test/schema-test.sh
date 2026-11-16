@@ -32,8 +32,8 @@ else ok "every schema file loads"; fi
 
 # The tables and views the dashboard and the portal actually open on start.
 for rel in children devices people household_roster device_roster time_remaining \
-           category_state time_ledger earn_claims task_offer_effective \
-           device_policy_effective quiz_settings alerts category_ips \
+           category_state time_ledger earn_claims goal_proposals task_offer_effective \
+           device_policy_effective hub_camera_ips quiz_settings alerts category_ips \
            quiz_banks quiz_bank_questions quiz_bank_summary earn_settings \
            quiz_packages quiz_package_summary \
            earn_settings_effective child_badges quiz_study_visits board_settings \
@@ -314,6 +314,100 @@ dups=$(sed -n '/vendor=\${vendor:-/p' "$(dirname "$0")/../bin/genkan-classify" \
        | grep -oE '\b[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}\b' | sort | uniq -d | paste -sd' ')
 [ -z "$dups" ] && ok "no MAC prefix is claimed by two vendors in genkan-classify" \
   || bad "genkan-classify claims these MAC prefixes twice, and the first branch silently wins:$dups"
+
+
+# A database bank's subject and school years (schema-quizbanks.sql, since
+# 2026-10-20). Before that a bank imported from JSON or installed as a package
+# lost them and sat under "any year" on the Learning home.
+[ "$(psql "SELECT count(*) FROM information_schema.columns WHERE table_name='quiz_banks'
+            AND column_name IN ('subject','year_from','year_to','year_note') AND is_nullable='YES'")" = 4 ] \
+  && ok "quiz_banks carries subject, year_from, year_to and year_note, all optional" \
+  || bad "quiz_banks is missing a subject or year column, or one is NOT NULL"
+psql "INSERT INTO quiz_banks(id,title) VALUES('yr-test','Years test')" >/dev/null
+for bad_set in "year_from=0, year_to=4" "year_from=7, year_to=5" "year_from=3, year_to=14" "year_from=3, year_to=NULL" \
+               "subject='astrology'" "year_note=repeat('x',601)"; do
+  out=$(psql "UPDATE quiz_banks SET $bad_set WHERE id='yr-test'")
+  case "$out" in *violates*) ;; *) bad "quiz_banks accepted: $bad_set"; continue;; esac
+done
+[ "$(psql "SELECT count(*) FROM quiz_banks WHERE id='yr-test' AND subject IS NULL AND year_from IS NULL AND year_note IS NULL")" = 1 ] \
+  && ok "years outside 1 to 13, backwards, or half given, an unknown subject and an essay of a note are all refused" \
+  || bad "a refused subject or year stuck"
+out=$(psql "UPDATE quiz_banks SET subject='maths', year_from=4, year_to=6, year_note='Years 4 to 6.' WHERE id='yr-test'")
+case "$out" in *UPDATE\ 1*) ok "a real subject and band are kept" ;; *) bad "a good subject and band were refused: $out" ;; esac
+# The subject list is written three times: this constraint, quiz-rules.mjs
+# (which checks a bank before it is saved) and portal-learn.mjs (the shelves).
+# A subject one knows and another does not is a bank that saves and then has
+# no shelf, or that a parent cannot save at all.
+sqlsubj=$(psql "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='quiz_banks_subject_ck'" \
+  | grep -o "'[a-z-]*'" | tr -d "'" | sort | tr '\n' ' ')
+jssubj=$(R="$R" node --input-type=module -e '
+const a = (await import(`file://${process.env.R}/dashboard/quiz-rules.mjs`)).SUBJECTS;
+const b = (await import(`file://${process.env.R}/dashboard/portal-learn.mjs`)).SUBJECTS.map(s => s.id);
+const x = [...a].sort().join(" "), y = [...b].sort().join(" ");
+console.log(x === y ? x + " " : `quiz-rules: ${x} / portal-learn: ${y}`);' 2>&1)
+[ -n "$sqlsubj" ] && [ "$sqlsubj" = "$jssubj" ] \
+  && ok "the database, the bank checker and the Learning home know the same subjects" \
+  || bad "the subject lists disagree: database: $sqlsubj / scripts: $jssubj"
+
+echo
+echo "Loading again into a database that already has a family"
+# load.sh is how a household brings its database up to date as well as how a
+# fresh one is made, and seed.sql runs both times. Its placeholder children and
+# starter jobs must only ever go into empty tables: on 2026-10-17 a reload would
+# have added child-11, child-14 and child-16 to a real family, and brought back
+# every starter job a parent had deleted.
+[ "$(psql "SELECT count(*) FROM children WHERE name IN ('child-11','child-14','child-16')")" = 3 ] \
+  && ok "a fresh install gets the three placeholder children" || bad "a fresh install has no placeholder children"
+psql "DELETE FROM children WHERE name IN ('child-11','child-14','child-16');
+      INSERT INTO children(name,age,policy_tier,kind) VALUES ('Aroha',9,'young','child');
+      DELETE FROM tasks WHERE lower(name)='dishes done';" >/dev/null
+# And a family TV filed as shared: a category a later file (schema-shared.sql)
+# allows and an earlier one (schema-appliance.sql) did not, which made the
+# second load fail on any household that had one (found 2026-10-20).
+psql "INSERT INTO devices(mac,label,kind,category,is_active) VALUES ('fe:ed:5a:00:0f:01','the family TV','tv','shared',true)
+      ON CONFLICT (mac) DO UPDATE SET category='shared'" >/dev/null
+# And a household that loaded the first, leaky years check and has a bank
+# holding half a band through it: the reload must not fail on that bank or
+# change it, and must close the hole for every write after.
+psql "ALTER TABLE quiz_banks DROP CONSTRAINT quiz_banks_years_ck;
+      ALTER TABLE quiz_banks ADD CONSTRAINT quiz_banks_years_ck CHECK ((year_from IS NULL AND year_to IS NULL)
+        OR (year_from BETWEEN 1 AND 13 AND year_to BETWEEN year_from AND 13));
+      INSERT INTO quiz_banks(id,title,year_from) VALUES('yr-half','Half a band',5);" >/dev/null
+out=$(bash "$R/config/db/load.sh" "$DB" "$PG" 2>&1)
+case "$out" in *FAILED*) bad "the second load failed: $(printf '%s\n' "$out" | grep FAILED | head -2)";; *) ok "the schema loads again over a real household";; esac
+[ "$(psql "SELECT count(*) FROM children WHERE name LIKE 'child-1_'")" = 0 ] \
+  && ok "and adds no placeholder children to it" || bad "a reload added placeholder children to a real family"
+[ "$(psql "SELECT count(*) FROM children WHERE name='Aroha'")" = 1 ] && ok "and leaves the real child alone" || bad "the real child changed"
+[ "$(psql "SELECT count(*) FROM tasks WHERE lower(name)='dishes done'")" = 0 ] \
+  && ok "and does not bring back a starter job the parent deleted" || bad "a deleted starter job came back"
+[ "$(psql "SELECT count(*) FROM policies")" -ge 3 ] && [ "$(psql "SELECT count(*) FROM always_allow WHERE scope='safety'")" -gt 0 ] \
+  && ok "the policy tiers and the safety net are still seeded" || bad "policies or the safety net are missing"
+[ "$(psql "SELECT subject||' '||year_from||'-'||year_to FROM quiz_banks WHERE id='yr-test'")" = "maths 4-6" ] \
+  && ok "and keeps a bank's subject and school years" || bad "a reload lost a bank's subject or years"
+[ "$(psql "SELECT count(*) FROM pg_constraint WHERE conname IN ('quiz_banks_years_ck','quiz_banks_subject_ck','quiz_banks_year_note_ck')")" = 3 ] \
+  && ok "and adds none of the bank checks twice" || bad "a reload duplicated or lost a quiz_banks check"
+[ "$(psql "SELECT year_from FROM quiz_banks WHERE id='yr-half'")" = 5 ] \
+  && ok "and leaves a bank stored under the old years check as it was" || bad "a reload changed or lost the half-band bank"
+out=$(psql "UPDATE quiz_banks SET year_from=6 WHERE id='yr-test' OR id='yr-half'; INSERT INTO quiz_banks(id,title,year_to) VALUES('yr-half2','x',4)")
+case "$out" in *quiz_banks_years_ck*) ok "and closes the old check's hole: half a band is refused from then on" ;;
+  *) bad "after a reload, half a band was still accepted: $out" ;; esac
+psql "DELETE FROM quiz_banks WHERE id IN ('yr-test','yr-half','yr-half2')" >/dev/null
+
+# The camera hub's list (hub_camera_ips) holds ONLY active smart devices with a
+# reserved address that a parent has named. A child's phone with the flag set,
+# a camera that has gone, and a camera with no fixed address must all stay out.
+psql "INSERT INTO devices(mac,label,reserved_ip,kind,category,is_active) VALUES
+        ('02:00:00:00:0c:01','hub-cam',   '192.168.60.231','camera','iot',true),
+        ('02:00:00:00:0c:02','hub-gone',  '192.168.60.232','camera','iot',false),
+        ('02:00:00:00:0c:03','hub-nofix', NULL,            'camera','iot',true),
+        ('02:00:00:00:0c:04','hub-phone', '192.168.60.234','phone', 'personal',true),
+        ('02:00:00:00:0c:05','hub-unnamed','192.168.60.235','camera','iot',true)" >/dev/null
+psql "INSERT INTO device_policy(device_id,reachable_from_hub,set_by)
+        SELECT id, label <> 'hub-unnamed', 'test' FROM devices WHERE label LIKE 'hub-%'" >/dev/null
+got=$(psql "SELECT string_agg(ip, ',' ORDER BY ip) FROM hub_camera_ips")
+[ "$got" = 192.168.60.231 ] && ok "the hub's list is the one named, active, fixed-address camera" \
+  || bad "hub_camera_ips held '$got', wanted only 192.168.60.231"
+psql "DELETE FROM devices WHERE label LIKE 'hub-%'" >/dev/null
 
 echo
 echo "passed $pass, failed $fail"

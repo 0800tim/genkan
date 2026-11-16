@@ -116,6 +116,83 @@ CREATE TABLE IF NOT EXISTS device_policy (
   set_by                  text,
   updated_ts              timestamptz NOT NULL DEFAULT now()
 );
+-- reachable_from_hub: may the household's camera hub, a program on the Genkan
+-- box's own host, start a conversation with THIS device on TCP 554 (RTSP) and
+-- 2020 (ONVIF). Per device only, with no class default, so it is never on
+-- until a parent names the camera. NULL and false both mean no. What it does
+-- and does not open is in DECISIONS.md ("A camera hub on the host", 2026-11-16).
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS reachable_from_hub boolean;
+-- bark_alerts: may the camera hub listen to THIS camera's sound for sustained
+-- barking (bin/genkan-barkwatch, docs/CAMERAS.md). Per device, never on until
+-- a parent says so, and only meaningful for a camera the hub may reach.
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_alerts boolean;
+-- How the bark listener decides, per camera (the Camera settings page, or
+-- `genkan iot set <camera> <field> <value>`). NULL means the default, which
+-- device_policy_effective fills in below. docs/CAMERAS.md, "Bark alerts".
+--   bark_sensitivity   a second counts as barking at this score or above (0.3)
+--   bark_per_minute    barking seconds that make a minute a barking minute (3)
+--   bark_minutes       barking minutes in a row before the first alert (2)
+--   bark_repeat_min    a reminder this often while it carries on; 0 = none (10)
+--   bark_bout_gap_min  quiet minutes that end a bout, so the next is new (10)
+--   bark_urgent        urgent, so it comes through quiet hours (false)
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_sensitivity real;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_per_minute int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_minutes int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_repeat_min int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_bout_gap_min int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_urgent boolean;
+-- Motion alerts, per camera, from the camera's own detection over ONVIF
+-- events (dashboard/cameras.mjs, "Motion alerts"). NULL means the default.
+--   motion_alerts        on or off (off)
+--   motion_kinds         which of the camera's detectors count, comma separated
+--                        (motion,people); a Tapo also offers pet, vehicle,
+--                        tamper, intrusion and linecross
+--   motion_cooldown_min  after an alert, minutes before the next (10)
+--   motion_urgent        urgent, so it comes through quiet hours (false)
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS motion_alerts boolean;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS motion_kinds text;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS motion_cooldown_min int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS motion_urgent boolean;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='device_policy_motion_ck') THEN
+    ALTER TABLE device_policy ADD CONSTRAINT device_policy_motion_ck CHECK (
+      (motion_kinds IS NULL OR motion_kinds ~ '^(motion|people|pet|vehicle|tamper|intrusion|linecross)(,(motion|people|pet|vehicle|tamper|intrusion|linecross))*$') AND
+      (motion_cooldown_min IS NULL OR motion_cooldown_min BETWEEN 1 AND 240));
+  END IF;
+END $$;
+-- Recording on motion, per camera (dashboard/recorder.mjs, docs/CAMERAS.md
+-- "Recording"). The camera's own detection (motion_kinds) starts a clip; a
+-- short buffer held in memory gives it the seconds before.
+--   record_motion     record when the camera sees motion (off)
+--   record_keep_days  days a clip is kept on this box (14)
+--   record_cloud      also send each piece, encrypted, to the cloud store set
+--                     in secrets.env, as it is made (off)
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS record_motion boolean;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS record_keep_days int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS record_cloud boolean;
+--   record_cloud_days days the cloud copy is kept, on its own clock (30), so
+--                     it can outlast the box's copy (a month away) or go sooner
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS record_cloud_days int;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='device_policy_record_cloud_ck') THEN
+    ALTER TABLE device_policy ADD CONSTRAINT device_policy_record_cloud_ck CHECK (record_cloud_days IS NULL OR record_cloud_days BETWEEN 1 AND 365);
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='device_policy_record_ck') THEN
+    ALTER TABLE device_policy ADD CONSTRAINT device_policy_record_ck CHECK (record_keep_days IS NULL OR record_keep_days BETWEEN 1 AND 60);
+  END IF;
+END $$;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='device_policy_bark_ck') THEN
+    ALTER TABLE device_policy ADD CONSTRAINT device_policy_bark_ck CHECK (
+      (bark_sensitivity IS NULL OR bark_sensitivity BETWEEN 0.05 AND 0.95) AND
+      (bark_per_minute IS NULL OR bark_per_minute BETWEEN 1 AND 30) AND
+      (bark_minutes IS NULL OR bark_minutes BETWEEN 1 AND 30) AND
+      (bark_repeat_min IS NULL OR bark_repeat_min BETWEEN 0 AND 240) AND
+      (bark_bout_gap_min IS NULL OR bark_bout_gap_min BETWEEN 1 AND 240));
+  END IF;
+END $$;
 
 -- ---------------------------------------------------------------------------
 -- Surgical exceptions: "Mum's phone may reach the front door camera", and
@@ -184,6 +261,9 @@ END $$;
 -- kid-facing layers (time, categories, the safety net) and infrastructure (the
 -- access point) is never policed at all: a rule that can darken the AP takes
 -- the whole island with it.
+-- hub_camera_ips (below) is built on this view, so it goes first or a second
+-- load of this file fails here.
+DROP VIEW IF EXISTS hub_camera_ips;
 DROP VIEW IF EXISTS device_policy_effective;
 CREATE VIEW device_policy_effective AS
 SELECT d.id                                   AS device_id,
@@ -199,7 +279,23 @@ SELECT d.id                                   AS device_id,
        coalesce(vp.vendor, va.vendor)         AS cloud,
        (coalesce(vp.vendor, va.vendor) IS NOT NULL) AS vendor_known,
        (p.device_id IS NOT NULL)              AS overridden,
-       (c.kind IS NOT NULL)                   AS class_known
+       (c.kind IS NOT NULL)                   AS class_known,
+       coalesce(p.reachable_from_hub, false)  AS reachable_from_hub,
+       coalesce(p.bark_alerts, false)         AS bark_alerts,
+       coalesce(p.bark_sensitivity, 0.3)      AS bark_sensitivity,
+       coalesce(p.bark_per_minute, 3)         AS bark_per_minute,
+       coalesce(p.bark_minutes, 2)            AS bark_minutes,
+       coalesce(p.bark_repeat_min, 10)        AS bark_repeat_min,
+       coalesce(p.bark_bout_gap_min, 10)      AS bark_bout_gap_min,
+       coalesce(p.bark_urgent, false)         AS bark_urgent,
+       coalesce(p.motion_alerts, false)       AS motion_alerts,
+       coalesce(p.motion_kinds, 'motion,people') AS motion_kinds,
+       coalesce(p.motion_cooldown_min, 10)    AS motion_cooldown_min,
+       coalesce(p.motion_urgent, false)       AS motion_urgent,
+       coalesce(p.record_motion, false)       AS record_motion,
+       coalesce(p.record_keep_days, 14)       AS record_keep_days,
+       coalesce(p.record_cloud, false)        AS record_cloud,
+       coalesce(p.record_cloud_days, 30)      AS record_cloud_days
 FROM devices d
 LEFT JOIN device_policy       p  ON p.device_id = d.id
 LEFT JOIN device_class_policy c  ON c.kind = d.kind
@@ -207,6 +303,21 @@ LEFT JOIN vendor_clouds       vp ON vp.id = p.vendor_id
 LEFT JOIN vendor_aliases      a  ON lower(a.alias) = lower(d.vendor)
 LEFT JOIN vendor_clouds       va ON va.id = a.vendor_id
 WHERE d.category = 'iot' AND d.is_active AND d.reserved_ip IS NOT NULL;
+
+-- The cameras the hub may reach, as the gateway's reconcile loop reads them
+-- into the @hub_cams set. Only active smart devices with a reserved address
+-- can appear (the view above already insists on that), so a hub can never be
+-- pointed at a child's phone or at an address DHCP might hand to someone else.
+-- mac: the gateway pins each camera's address to it (a permanent neighbour
+-- entry), so a device that takes a camera's address never receives the hub's
+-- connections, and with them its login.
+CREATE VIEW hub_camera_ips AS
+SELECT e.ip, e.device_id, e.name, e.bark_alerts, d.mac::text AS mac,
+       e.bark_sensitivity, e.bark_per_minute, e.bark_minutes, e.bark_repeat_min, e.bark_bout_gap_min, e.bark_urgent,
+       e.motion_alerts, e.motion_kinds, e.motion_cooldown_min, e.motion_urgent,
+       e.record_motion, e.record_keep_days, e.record_cloud, e.record_cloud_days
+  FROM device_policy_effective e JOIN devices d ON d.id = e.device_id
+ WHERE e.reachable_from_hub;
 
 -- Grants as address pairs, which is the shape the firewall wants.
 DROP VIEW IF EXISTS device_access_pairs;

@@ -15,13 +15,12 @@
 #                                 refuses to run without root and that refusal
 #                                 is itself one of the things worth keeping.
 #
-# One honest caveat. The health check the fake upgrade runs is the real
-# genkan-health, and it looks at the real containers on this box, because
-# there is no second gateway to point it at. So "the upgrade passed its health
-# check" here means "the tooling ran the check and believed it", not "the
-# clone is serving a household". The failure path is the one that is properly
-# proved: it points the health check at containers that do not exist, which is
-# indistinguishable from a genuinely broken upgrade.
+# One honest caveat. The health check the fake upgrade runs is a stand-in
+# that only asks whether the three containers are running (see below), so "the
+# upgrade passed its health check" here means "the tooling ran the check and
+# believed it", not "the clone is serving a household". The failure path is
+# the one that is properly proved: it points the check at containers that do
+# not exist, which is indistinguishable from a genuinely broken upgrade.
 #
 # It NEVER touches: the repo you are sitting in, /var/lib/genkan, the
 # kids_network database, any container, or deploy.sh. Every path is redirected
@@ -68,6 +67,26 @@ git -C "$CLONE" config user.name  "release test"
 # household's real values and have no business in a temp directory.
 tar -C "$REPO" --exclude=./.git --exclude=node_modules --exclude=./secrets.env \
     --exclude=./config.env -cf - . 2>/dev/null | tar -C "$CLONE" -xf - 2>/dev/null
+# THE HEALTH CHECK IS A STAND-IN. The real genkan-health asks the real
+# gateway, so this suite used to fail whenever the HOUSE was unwell, whatever
+# the release tooling did: on 2026-10-03 the kids' access point had no cable
+# signal and eleven upgrade and rollback checks failed for that alone. What
+# this suite proves is the tooling: an upgrade that the health check accepts
+# is kept, one it rejects is rolled back. So the clone's releases carry a
+# stand-in that passes when the three containers it is pointed at are running
+# and fails when they are not, which is exactly the switch the broken-upgrade
+# test below throws. genkan-health itself is proved on the live box by running
+# it, not here.
+cat > "$CLONE/bin/genkan-health" <<'EOS'
+#!/usr/bin/env bash
+# release-test stand-in for genkan-health (see test/release-test.sh).
+for c in "${GW_CONTAINER:-genkan-gw}" "${ADGUARD_CONTAINER:-genkan-adguard}" "${PORTAL_CONTAINER:-genkan-portal}"; do
+  [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" = true ] \
+    || { echo "  FAIL  $c is not running (release-test stand-in)"; exit 1; }
+done
+echo "  OK    the gateway containers are running (release-test stand-in)"
+EOS
+chmod 0755 "$CLONE/bin/genkan-health"
 # Release one: whatever the repo says now.
 printf '2026.09.0\n' > "$CLONE/VERSION"
 git -C "$CLONE" add -A >/dev/null && git -C "$CLONE" commit -qm "release 2026.09.0" >/dev/null

@@ -20,8 +20,9 @@ the holes are.
 - Per-child age tiers, per-category control (gaming, video, social) via DNS
 - Per-category active-time metering with daily budgets, and per-category grants.
   Downloads are split out from gaming, counted and deliberately never charged
-- A seeded domain map: about 175 category domains and 30 services over 103
-  domains, so a fresh install meters something on day one
+- A seeded domain map: 232 category domains and 64 services over 163
+  domains (counted from a fresh load, 2026-10-20), so a fresh install meters
+  something on day one
 - Per-service byte accounting (YouTube, Netflix, Roblox and friends), measured
   from real firewall counters rather than guessed from lookups
 - Learn to earn: over 40 quiz banks and more than 2,000 questions, NZ Years 1
@@ -34,7 +35,7 @@ the holes are.
   passable
 - A study page per bank ("Read up"): every question, its answer and its
   explanation, with no cooldown and no cap because reading earns nothing
-- A reading list that survives a total cut: around 40 reference sites a child
+- A reading list that survives a total cut: about 50 reference sites a child
   can still reach when they are out of time, kept in a scope of its own so
   trimming it can never trim the safety net
 - A parent can write and edit their own quiz banks in the dashboard, stored in
@@ -49,7 +50,9 @@ the holes are.
   appliance, infrastructure), so pausing the kids never darkens a camera, a door
   lock or the media server. Presence is read from the gateway's neighbour table,
   so "online" means on the wire rather than holding a lease
-- Tor and darknet blocking with a daily relay refresh
+- Tor and darknet blocking with a daily relay refresh, and one `tor` alert per
+  child per day when a device tries the Tor relays directly (`genkan-alerts`
+  reads the firewall's `tor_dev` counters)
 - Device claiming: a device nobody owns gets DNS, the portal and the safety net
   and nothing else, and a child's own claim grants nothing until a parent
   confirms it. Off by default, with an observe mode
@@ -60,28 +63,57 @@ the holes are.
   separately, proxied into the dashboard at `/speed`
 - Two public demos running the real code against an invented household:
   `demo.genkan.nz` and `quiz-demo.genkan.nz`
-- Nine test suites, including one that loads every schema file into an empty
-  database because a fresh install was the thing nothing tested, and one that
-  proves a Friday night, a morning restore and a restart mid-bedtime without
-  waiting for any of them
+- 34 test suites (`ls test/*-test.sh`; docs/CLI.md lists each with its count),
+  among them one that loads every schema file into an empty database, and
+  again over a household, because a fresh install and a reload were the things
+  nothing tested; one that proves a Friday night, a morning restore and a
+  restart mid-bedtime without waiting for any of them; and a browser suite,
+  `test/e2e-test.sh`, which drives Chromium through a child earning time and
+  a parent pressing the buttons (first run 2026-10-20, 68 checks)
+- The Learning home (`/learn`): the shelf laid out by school year and subject,
+  what the child has done in each bank, one "next up", and a practice round of
+  the questions they missed that earns nothing. The child's year comes from a
+  note on the Family page ("Year 7"), or from their age, and the page says
+  which
+- A child's own page (`/me`): today, the week, this week's goals with the same
+  numbers and words as the parent's page, and what they earned. Nobody else's
+  record, and no comparison. A child can also suggest a goal there, from their
+  own device, three a day at most; it changes nothing until a parent says yes
+  on the dashboard's Home page, like a chore claim
+- Social metering: a minute active on any social service is one social minute
+  (the per-service meter), so the social limit on the Family page can actually
+  be reached
 - Household bug bounty
+- A private camera hub (`docs/CAMERAS.md`): live view through the box, pan
+  and tilt, saved positions, several cameras with names and a switcher, motion
+  alerts from the camera's own detection and bark alerts from its sound,
+  recording on motion to a disk of your choosing with Tapo-style playback, and
+  an optional cloud copy encrypted on the box into a bucket in your own name.
+  The firewall lets only the hub reach a camera and alerts on anything else.
+  Built and tested on one TP-Link Tapo pan and tilt camera; recording was
+  switched on 2026-11-17 and is not yet proven over weeks
+- The dashboard as a phone app with push notifications (built 2026-11-17,
+  waiting on a household's own key pair to go live)
 
 ## Half built, and honest about it
 
 | Thing | State |
 |---|---|
-| Tor attempt alerts | The firewall counts attempts by IP but nothing reads the counters yet, so a parent is not told. The DNS side does alert. |
 | Scheduled bedtimes | Built (2026-08-30). Per child, separate school-night and weekend times, a holiday window, tonight's extension, and a morning restore that lifts only what the schedule itself applied. What it cannot do: it does not know about a term calendar, and it cannot make a bedtime conditional on anything (homework done, who is home). |
-| Voice assistant | Designed in detail (`voice/`), including the impersonation Easter egg, but not built. |
-| Weekly digest delivery | The page and the CLI exist; nothing emails or messages it to you yet. |
-| Social metering | `METERING.md` says social is not metered; the dashboard counts it. Needs a deliberate decision either way. |
+| Voice assistant | Designed in detail (`voice/`), including the impersonation Easter egg. `voice/compose.yaml` runs the three off-the-shelf pieces (wake word, speech to text, speech), and `test/voice-images-test.sh` proves each starts and that the speech one speaks. The two pieces that make it Genkan's, speaker identification and the agent that acts, are not written, and no custom wake word has been trained. |
+| Weekly digest delivery | Half of it: a Monday message over ntfy or a webhook that the digest is ready, with a summary that names nobody on a route set to carry detail (docs/NOTIFICATIONS.md). The timer ships disabled. The digest itself, with names and sites, is still only on the Week page and in `genkan-report`: sending it needs a private route kind, and email is not built. The design is a PROPOSED decision in DECISIONS.md ("Where the digest itself may go"), and it needs a change to the privacy charter first. |
+| Social limits in a real house | Social minutes are counted (above), and the decision behind it is still marked PROPOSED in DECISIONS.md ("A social limit nothing could reach"). A child whose social limit was never reached will start reaching it the day this is deployed, which is a parent's call. |
 | Household IoT policy | The model, the generator and 39 packet-level tests are real, and it is installed with its timer left disabled on purpose. It was also, until 2026-08-29, storing none of the vendor addresses it resolved, so every restricted device had an empty allowlist and was not restricted at all. Fixed, but nobody has yet run it enforcing for long enough to say what it breaks in an ordinary house. |
-| Vendor cloud lists | `vendor_clouds` covers a handful of brands. A device whose brand Genkan cannot identify is not restricted, and now says so on the dashboard. Adding a brand is a database row. |
+| Vendor cloud lists | `vendor_clouds` covers 24 brands (a fresh load, 2026-10-20). A device whose brand Genkan cannot identify is not restricted, and now says so on the dashboard. Adding a brand is a database row. |
 | Paying for learning rather than recall | The reading list and the study pages mean a child can now genuinely go and learn before a round. Genkan still pays them exactly the same as a child who guessed well. The signals exist (`dns_log`, `quiz_study_visits`, `quiz_answers`, and the difficulty of every question served) and nothing prices any of them. `LEARN-TO-EARN.md` holds the open question. |
-| Curriculum coverage | Over 40 banks is a real curriculum and it is not an even one. Every New Zealand learning area has at least one bank now, but depth varies: maths has one per year band and te reo Māori has a single beginners bank. Languages beyond te reo have nothing, and no country outside NZ, the UK, the US, Australia, Canada and Ireland is covered. It is also not validated against any syllabus document, and nobody should say otherwise. |
-| Getting a bank into the dashboard | A parent types a database bank in one question at a time. There is no bulk import, so a whole bank written as JSON has to go in as a file through `genkan-quiz install`. |
-| Device claiming in a real house | Off by default, with observe mode, 5 packet-level checks and the reasoning written up. Nobody has yet run it enforcing for a month in a house full of guests, so what it costs in day-to-day annoyance is genuinely unknown. |
-| The Learning home | In progress (2026-09-02). One page per child, organised by year and subject, listing the banks and Read up pages for that year band and what the child has read and passed, with a parent setting the year. Until it lands the portal is a shelf of cards sorted roughly by age. `docs/LEARNING.md` describes the intent so the result can be checked against it. |
+| Curriculum coverage | Over 40 banks is a real curriculum and it is not an even one. Every New Zealand learning area has at least one bank now, but depth varies: maths has one per year band and te reo Māori has two, of which the second (next steps) is a draft that needs a fluent speaker's read before a child learns from it, as does the new Pacific neighbours bank. Languages beyond te reo have nothing, and no country outside NZ, the UK, the US, Australia, Canada and Ireland is covered. It is also not validated against any syllabus document, and nobody should say otherwise. |
+| Getting a bank into the dashboard | Typed in a question at a time, or imported whole from a JSON file on the Learn to earn page, checked by the file validator's rules and arriving as a draft. A database bank keeps its subject and school years, so an imported bank, a package and a bank typed in on the page are all filed by year on the Learning home. The note on why a bank has its years (`year_note`) can be written and changed on the page too (2026-10-21). |
+| Device claiming in a real house | Off by default, with observe mode, packet-level checks in `test/firewall-test.sh` (an unclaimed device loses the internet and keeps the safety net, and claiming gives it back) and the reasoning written up. Nobody has yet run it enforcing for a month in a house full of guests, so what it costs in day-to-day annoyance is genuinely unknown. |
+| The Learning home's year | Built (above), but a child has no year of their own in the database: it is read from a free-text note ("Year 7") or worked out from age, which is right for most children and a year out for some. `docs/LEARNING.md` has the rest of the plan for the Learning home, most of it not built. |
+| Camera hub beyond one Tapo | Only one camera model has been through it. Other ONVIF and RTSP cameras should work for live view and recording; their motion events, pan and tilt and presets are untested. Recording is 720p only (2K would mean a second connection to the camera all day). |
+| Talking through a camera, and calling | Not built. A Tapo does it over its own protocol, which needs the owner's TP-Link cloud password on the box and a firewall opening the hub does not have today. |
+| Sharing a camera with someone else | Not built, and not decided. The proposal: people with chosen cameras, live or clips or alerts, inside a schedule or "for the next two hours", over the tailnet first, and a public share address behind Cloudflare Access only later. It needs the dashboard to know who is asking first: today every page hands its visitor the control token, so anyone given the tailnet gets every control and can sign up for alerts. Exposing cameras to the open internet is the thing to be most careful about in this whole project. |
+| Clips at rest | A clip on the recording disk is plain video. The cloud copy is encrypted; the local one is not, so whoever takes the disk can watch it. Encrypting the local copy the same way is a small change, not yet made. |
 | AI tutoring | A runbook only (`docs/runbooks/ai-tutor.md`): a parent hands it to their own agent, which reads the household database read-only and keeps a plain text profile per child. Nothing a child can open from the portal. The built-in tutor is designed in `docs/LEARNING.md` and not built. |
 
 ---
@@ -115,17 +147,20 @@ These are real gaps, sized roughly, and each is genuinely useful.
 
 ### Medium
 
-- **Digest delivery.** Email, Matrix, Signal, ntfy, whatever you use. It should
-  be a small pluggable sender, not a hardcoded one.
-- **Tor attempt alerting.** Read the `tor_dev` nft counters, raise an alert,
-  reset. The category meter does exactly this pattern already, so copy it.
-- **A kid-facing view of their own goals.** Right now goals are visible to
-  parents only, which cuts against the transparency the project claims.
+- **Digest delivery.** The "it is ready" message is built and goes by
+  `genkan-notify`'s routes (ntfy and webhook). Still wanted: a private route
+  kind (email, Matrix, Signal) that may carry the digest itself, names and all,
+  because a push notification never may. Add it as a kind in `genkan-notify`,
+  not a hardcoded sender. Designed, not built: docs/NOTIFICATIONS.md and the
+  PROPOSED decision "Where the digest itself may go" (email first, then
+  Matrix; Signal not proposed).
 - **Price learning, not just answers.** The first pass of a bank worth more than
   the tenth, a round worth more when the child was reading about it first, a
   question they used to get wrong worth a premium. Each is a small change and
   each one is a rule a clever kid will try to optimise, so read the risk section
-  in `LEARN-TO-EARN.md` before building one.
+  in `LEARN-TO-EARN.md` before building one. Designed, not built:
+  research/price-learning-2026-10.md and the PROPOSED decision "Paying for
+  learning, not just recall".
 - **More platform guides.** OpenWrt, Proxmox, NixOS, TrueNAS, a Synology.
 
 ### Larger

@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS notify_routes (
   last_ok_at    timestamptz,
   last_error    text,
   last_error_at timestamptz,
-  CONSTRAINT notify_routes_kind_ck  CHECK (kind IN ('ntfy','webhook','email','homeassistant')),
+  CONSTRAINT notify_routes_kind_ck  CHECK (kind IN ('ntfy','webhook','email','homeassistant','command','webpush')),
   CONSTRAINT notify_routes_sev_ck   CHECK (min_severity IN ('info','warn','urgent')),
   CONSTRAINT notify_routes_quiet_ck CHECK ((quiet_start_min IS NULL) = (quiet_end_min IS NULL)),
   CONSTRAINT notify_routes_qs_ck    CHECK (quiet_start_min IS NULL OR quiet_start_min BETWEEN 0 AND 1439),
@@ -187,6 +187,26 @@ INSERT INTO notify_wording(category, title, body_one, body_many, name_ok, detail
   'The Genkan gateway raised something at start-up. The kids network may not be serving. The detail is on the dashboard at home.',
   'The Genkan gateway raised {n} things at start-up. The kids network may not be serving. The detail is on the dashboard at home.',
   false, true, 4, 'house'),
+ ('segment', 'Genkan: another router is on the kids wifi',
+  'Genkan heard a second DHCP or DNS server on the kids network. That is nearly always an access point bridged to the house network, and it can break both networks. The detail is on the dashboard at home.',
+  'Genkan keeps hearing a second DHCP or DNS server on the kids network. That is nearly always an access point bridged to the house network, and it can break both networks. The detail is on the dashboard at home.',
+  false, true, 5, 'house'),
+ ('house-lan', 'Genkan: a child''s device is on the house wifi',
+  '{who} has a device on the house network, where Genkan cannot filter or meter it. The detail is on the dashboard at home.',
+  '{n} children''s devices are on the house network, where Genkan cannot filter or meter them: {who}. The detail is on the dashboard at home.',
+  true, true, 4, 'house'),
+ ('camera', 'Genkan: something reached for a camera',
+  'Something other than your camera hub tried to connect to a camera, or a camera tried to reach into your own network. It was refused. The detail is on the dashboard at home.',
+  'There were {n} attempts to reach a camera, or by a camera into your own network. They were refused. The detail is on the dashboard at home.',
+  false, true, 4, 'house'),
+ ('motion', 'Genkan: movement on a camera',
+  'One of your cameras has seen movement. The detail is on the dashboard at home.',
+  'Your cameras have seen movement {n} times. The detail is on the dashboard at home.',
+  false, true, 3, 'eyes'),
+ ('bark', 'Genkan: the dog has been barking',
+  'One of your cameras has heard a dog barking, on and off, for five minutes or more. The detail is on the dashboard at home.',
+  'Your cameras have heard sustained barking {n} times. The detail is on the dashboard at home.',
+  false, true, 3, 'dog'),
  ('dns-ingest', 'Genkan: Genkan has stopped recording lookups',
   'Genkan cannot read the DNS query log, so nothing is being recorded or metered right now. The detail is on the dashboard at home.',
   'Genkan cannot read the DNS query log, so nothing is being recorded or metered right now. The detail is on the dashboard at home.',
@@ -351,3 +371,60 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON notify_routes TO kids_app;
 GRANT USAGE ON SEQUENCE notify_routes_id_seq TO kids_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON notify_wording TO kids_app;
 GRANT SELECT ON notify_sent, notify_log, notify_pending, notify_route_state TO kids_app;
+
+-- ---------------------------------------------------------------------------
+-- The weekly digest, delivered (2026-10-18). The Week page and genkan-report
+-- had the digest; nothing sent it. `genkan-notify digest` (kids-weekly-digest
+-- timer, Monday morning, installed DISABLED) queues ONE alert for last week,
+-- and the ordinary run delivers it, so it obeys every rule the other alerts
+-- do: the household's routes, quiet hours, the rate limits, notify_sent's
+-- never-twice and the 12-hour horizon.
+--
+-- What it says. The digest itself names children and lists the sites they
+-- visited and anything worth a chat, which is exactly what docs/NOTIFICATIONS.md
+-- keeps off a lock screen. So the alert's detail is a household summary with
+-- no names and no sites in it ("3 children, 21h 40m online, 9 quizzes ...")
+-- and the words say where the real digest is. name_ok is false; detail_ok is
+-- true, so the summary reaches a phone only on a route a parent has set to
+-- carry detail (include_detail, off by default).
+--
+-- One a week, whatever runs: digest_runs is keyed on the week's Monday, and
+-- the alert is only written when that row is new.
+CREATE TABLE IF NOT EXISTS digest_runs (
+  week_start date PRIMARY KEY,           -- the Monday of the week the digest covers
+  queued_at  timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO notify_wording(category, title, body_one, body_many, name_ok, detail_ok, priority, tags) VALUES
+ ('weekly-digest', 'Genkan: last week',
+  'Last week''s digest is ready on the Week page of the dashboard at home: a few things to talk about together.',
+  'Last week''s digest is ready on the Week page of the dashboard at home: a few things to talk about together.',
+  false, true, 2, 'house')
+ON CONFLICT (category) DO NOTHING;
+
+-- 'command' (2026-11-17): a route that runs a local program a parent put in
+-- /etc/genkan/notify.d (bin/genkan-notify, docs/NOTIFICATIONS.md). The table
+-- above was created with the older list; widen the constraint on a box that
+-- already has it. Dropped and re-added in one statement, so it is never absent.
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname='notify_routes_kind_ck'
+               AND pg_get_constraintdef(oid) NOT LIKE '%webpush%') THEN
+    ALTER TABLE notify_routes DROP CONSTRAINT notify_routes_kind_ck,
+      ADD CONSTRAINT notify_routes_kind_ck CHECK (kind IN ('ntfy','webhook','email','homeassistant','command','webpush'));
+  END IF;
+END $$;
+
+-- Phones that installed the dashboard as an app and asked for its alerts
+-- (2026-11-17; dashboard/push.mjs, dashboard/webpush.mjs). One row per phone;
+-- its route is notify_routes.target = 'webpush:<id>', so every rule a route
+-- has (severity, categories, quiet hours, never twice, the rate) applies.
+-- The endpoint is as good as a password for that phone's notifications: it is
+-- never shown on a page, in a reply or in a log line.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id          serial PRIMARY KEY,
+  endpoint    text NOT NULL UNIQUE,
+  p256dh      text NOT NULL,
+  auth        text NOT NULL,
+  label       text NOT NULL,
+  created_ts  timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT push_subscriptions_label_ck CHECK (label ~ '^[A-Za-z0-9 _-]{1,24}$')
+);

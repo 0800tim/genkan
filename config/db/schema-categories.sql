@@ -193,10 +193,32 @@ CREATE TABLE IF NOT EXISTS category_budgets (
   PRIMARY KEY (child_id, category)
 );
 
+-- Extra minutes for ONE day (2026-10-03). `genkan grant` used to raise
+-- daily_min itself, so "another thirty minutes of Roblox" became thirty more
+-- every day until somebody noticed, and every "just for today" needed a timer
+-- set by hand to put it back. A grant is now a row against today's date, and
+-- tomorrow is simply a day with no row. category_budget_today is what the meter
+-- enforces: the standing budget plus today's extra.
+CREATE TABLE IF NOT EXISTS category_extra (
+  child_id int  NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+  day      date NOT NULL DEFAULT CURRENT_DATE,
+  category text NOT NULL,
+  minutes  int  NOT NULL CHECK (minutes BETWEEN 0 AND 1440),
+  PRIMARY KEY (child_id, day, category)
+);
+CREATE OR REPLACE VIEW category_budget_today AS
+  SELECT b.child_id, b.category, b.daily_min,
+         COALESCE(x.minutes, 0)             AS extra_min,
+         b.daily_min + COALESCE(x.minutes, 0) AS today_min
+    FROM category_budgets b
+    LEFT JOIN category_extra x
+      ON x.child_id = b.child_id AND x.category = b.category AND x.day = CURRENT_DATE;
+
 -- The portal and dashboard connect as the limited kids_app role. Usage and the
 -- learned addresses stay read-only: the meter (genkan-catmeter) and kidnet own
 -- every write to those. Budgets are the exception, because a per-category
 -- budget is a parent's decision and the dashboard's manage-children area has
 -- to be able to set one; changing a budget cannot corrupt any measurement.
 GRANT SELECT ON category_usage, category_budgets, category_ips TO kids_app;
+GRANT SELECT ON category_extra, category_budget_today TO kids_app;
 GRANT INSERT, UPDATE, DELETE ON category_budgets TO kids_app;

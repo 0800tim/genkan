@@ -13,6 +13,14 @@ pleading.
 Filtering you control, and absolutely nothing sent to anyone else. Not to a
 cloud service, not to us.
 
+If you came for the smart home rather than the kids: the same box is also a
+household gateway that decides who may talk to your cameras, locks and
+gadgets, and a private camera hub (live view, pan and tilt, motion and bark
+alerts, recording to your own disk, and an encrypted cloud copy only if you
+want one). See [the household layer](#more-than-a-kid-monitor-the-household-layer)
+and [your cameras](#your-cameras-kept-at-home). Alerts can reach Home
+Assistant through a webhook today; a direct integration is not built.
+
 ## See it running
 
 Both halves are live, with a made-up family in them. No sign-up, nothing to
@@ -63,7 +71,7 @@ Because it is yours:
   not a promise you have to trust, it is a consequence of where the software
   runs.
 - **You can be surgical.** Turn off Fortnite while homework and Spotify keep
-  working. "Dinner" pauses the whole house with one word, then resumes it.
+  working. "Dinner" pauses the house for an hour (or `genkan dinner 30`) and lifts itself; `genkan resume` ends it early, without handing back a bedtime.
 - **Kids earn time instead of begging for it.** Run out of minutes and they get
   a friendly page, not a dead connection: pass a quiz and the minutes land
   immediately. There are over 40 quiz banks in the box, from five year olds to
@@ -102,27 +110,31 @@ Three things make it more than a pile of trivia:
 - **Every bank has a "Read up" page** showing every question, its answer and its
   explanation. A child who scored three out of ten has somewhere to go that is
   not "guess again". Reading earns nothing, so there is nothing to farm.
-- **The reading list stays open when they are blocked.** Around forty reference
+- **The reading list stays open when they are blocked.** About fifty reference
   sites, Wikipedia and Te Ara and NASA and the National Library among them,
   survive a total cut. Without that, learn-to-earn is a memory test: a child can
   only cash in what they already knew. The list is deliberately dull, and
   `docs/READING-LIST.md` names the well-known school sites that were rejected
   for being video libraries wearing a school's uniform.
 
-A parent can write their own bank on the dashboard, a question at a time, and it
-is stored in the database so a software update cannot delete it. An agent can
-write one as a file in a few minutes.
+A parent can write their own bank on the dashboard, a question at a time, or
+import a whole one written as JSON, and it is stored in the database so a
+software update cannot delete it. An agent can write one as a file in a few
+minutes.
 
 Honestly: it is not a validated curriculum and nobody has marked it against a
 syllabus document. Coverage is broad but uneven, because it grew out of what
 real children in one house were actually studying: maths has a bank per year
-band, te reo Māori has one beginners bank, and no country outside those five has
+band, te reo Māori has two banks (the second still a draft waiting for a fluent
+speaker's read), and no country outside those five has
 anything. It is a large, carefully fact-checked set of questions meant to sit
 alongside school, not to replace any of it. `LEARN-TO-EARN.md` has the design,
 the economics and what is still missing.
 
 **Learning is the other half of the product**, and it is being built in the
-open. The plan is a Learning home organised by year and subject, study notes a
+open. The Learning home is built: the shelf laid out by school year and subject,
+what the child has done, one "next up" and a practice round of what they
+missed. The plan beyond it is study notes a
 school can publish for its own families as a package, and an AI tutor that
 runs on the family's box and sends only the question at hand to a model the
 parent chose with their own key, or to a local model that sends nothing at
@@ -316,6 +328,44 @@ compromised device that only talks to its vendor is still compromised, and two
 devices on the same access point can talk without the gateway ever seeing it
 unless client isolation is on.
 
+## Your cameras, kept at home
+
+Genkan is also a private camera hub. Your own cameras (it is built and tested
+on TP-Link Tapo pan and tilt cameras, and speaks the standard ONVIF and RTSP
+that most cameras do) are watched, moved and played back from the Genkan
+dashboard, the way you would in the camera maker's app, except that the video
+comes through a box in your house rather than through anyone's cloud.
+
+- **Live view, from anywhere you can reach the dashboard.** Full quality or
+  720p, with sound, in a fraction of a second. Pan and tilt by holding an
+  arrow, saved positions, "look around", snapshots, full screen with a
+  joystick. Several cameras, each named by you.
+- **Alerts that say which camera and what it saw.** "The Front door saw a
+  person at 21:04", from the camera's own detection (movement, a person, a
+  pet, a vehicle), or the dog barking, heard by a small sound model running
+  on the box. Sent to your phone as a notification.
+- **Recording on motion, kept on your own disk.** Each clip starts before the
+  movement did and runs until a minute after. Played back on a timeline, like
+  the camera apps, with thumbnails, speed and download. Kept as many days as
+  you choose. Off until you switch it on.
+- **A cloud copy only if you want one, and only you can open it.** For the
+  burglary case, where a camera is smashed or carried off: each few seconds of
+  a clip is encrypted on the box, with a key only you hold, and sent to a
+  storage bucket in your own name (Cloudflare R2's free tier is plenty) as it
+  is recorded. The storage company holds the pieces and cannot watch them,
+  and neither can we: there is no "we" in the path.
+- **Nothing can reach a camera except the box.** The firewall lets only the
+  hub open a camera, refuses everything else, and alerts you if anything tries.
+
+What it honestly cannot do: it cannot stop the camera itself talking to its
+maker. Out of the box a Tapo sends to TP-Link's cloud, which is how the Tapo
+app works away from home; the household layer above decides whether it may,
+and cutting it off means the maker's app only works at home. Whoever can open
+your dashboard can watch the cameras, so the dashboard stays on your private
+network (Tailscale). And a camera sees what is in front of it: think about
+which rooms a recording camera can see. The whole story, with the limits, is
+`docs/CAMERAS.md`.
+
 ## The stack
 
 | Layer | What |
@@ -337,7 +387,7 @@ unless client isolation is on.
   and when they are out of time. Enforced in the firewall, not just intended.
 - **The reading list.** A second allowlist, kept deliberately separate from the
   safety net because the two promises are different: safety must never be
-  narrowed, the reading list is a household's to choose. Around forty reference
+  narrowed, the reading list is a household's to choose. About fifty reference
   sites survive the same total cut, so a child out of time can go and read.
 - **Smart home is separate.** Cameras, locks and speakers are classified apart
   from personal devices and are never cut when you pause the kids. Nobody's
@@ -352,20 +402,23 @@ unless client isolation is on.
 
 ## Tests
 
-Eight suites, three hundred and twenty-one checks, all packet-level or
-database-level, no mocks:
+34 suites and over 1,250 checks, packet-level or database-level, with no mocks
+(the 33 that run without a browser passed together on 2026-10-20, and the
+browser suite, `test/e2e-test.sh`, passed its first run the same day). Every
+one builds its own database, namespace
+or container and none touches the household's. A few of them:
 
 ```bash
-sudo test/firewall-test.sh      # 46  the ruleset, in throwaway namespaces
-sudo test/container-test.sh     # 26  the real image, containment proven
-sudo test/iot-policy-test.sh    # 39  the household IoT policy, real packets
-sudo test/meter-test.sh         #  8  time budgets and category enforcement
-sudo test/service-meter-test.sh #  6  per-service byte accounting
-sudo test/roles-test.sh         # 99  who each scoped control reaches, and who it does not
-test/schema-test.sh             # 88  a fresh install: the schema order, on an empty database
-ADGUARD_PASS=... test/adguard-test.sh   #  9  the DNS layer, against a live AdGuard
-sudo test/release-test.sh       # 42  upgrade and rollback, on a throwaway clone
+sudo test/firewall-test.sh      # the ruleset, in throwaway namespaces
+sudo test/container-test.sh     # the real image, containment proven
+sudo test/release-test.sh       # upgrade and rollback, on a throwaway clone
+test/portal-test.sh             # who a request is, PINs, earning, the cap, claiming
+test/money-cli-test.sh          # every genkan time verb moves exactly what it says
+test/ai-summary-test.sh         # what the nightly AI note would send out of the house
 ```
+
+`docs/CLI.md` lists all of them with their check counts, and
+`tools/coverage.sh` reports which lines they actually run.
 
 The container suite asserts, among other things, that a static IP outside its
 reservation gets no internet, that the island cannot reach the main LAN or the
@@ -426,6 +479,7 @@ losing everything since the backup, including minutes the children earned.
 | `docs/reporting.md` | the weekly family digest, and how to schedule it |
 | `docs/tor-and-safety.md` | the Tor and darknet layer, and its honest limits |
 | `docs/HOUSEHOLD-SECURITY.md` | what each camera, lock and gadget may talk to, and why |
+| `docs/CAMERAS.md` | the camera hub: live view, alerts, recording, the encrypted cloud copy, and the limits |
 | `docs/HOUSEHOLD-ROLES.md` | children, adults and guests: who each control reaches, and who it never does |
 | `BUG-BOUNTY.md` | the household bug bounty, written for kids |
 | `docs/playbooks/` | the Switcheroo and other practical guides |

@@ -1,0 +1,11 @@
+[Unit]
+Description=Genkan weekly digest (Monday 08:00, only once a parent enables it)
+[Timer]
+# Monday morning, for the week that ended on Sunday. Persistent, so a box that
+# was off at eight writes it when it comes back; digest_runs keeps that to one
+# per week however often it runs.
+OnCalendar=Mon *-*-* 08:00:00
+Persistent=true
+RandomizedDelaySec=300
+[Install]
+WantedBy=timers.target

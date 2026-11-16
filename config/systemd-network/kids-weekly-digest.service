@@ -1,0 +1,9 @@
+[Unit]
+Description=Genkan weekly digest: queue last week's digest as one alert for the household's routes
+After=docker.service
+[Service]
+Type=oneshot
+EnvironmentFile=/srv/projects/internal/kids-network/secrets.env
+# Sends nothing itself: it writes one 'weekly-digest' alert, and kids-notify
+# delivers it on its next run, by the household's own routes and rules.
+ExecStart=/usr/local/bin/genkan-notify digest

@@ -186,6 +186,20 @@ n=$(psql "SELECT questions FROM quiz_package_summary WHERE bank_id='paint-and-co
   && ok "it is live to the kids" || bad "it installed but is not live"
 [ "$(psql "SELECT read_first IS NOT NULL FROM quiz_packages WHERE bank_id='paint-and-colour'")" = t ] \
   && ok "its read-first material came with it" || bad "the read-first material was dropped"
+# The worked example carries no school years, so a copy that does, under its
+# own id: a package used to lose them, and sit under "any year".
+python3 - "$BASE" "$WORK/paint-years.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["id"], d["subject"], d["year_from"], d["year_to"] = "paint-years", "arts", 4, 8
+d["year_note"] = "Colour mixing is in the visual arts strand from about Year 4."
+json.dump(d, open(sys.argv[2], "w"))
+PY
+if GENKAN_DB_ROLE=postgres "$R/bin/genkan-pack" install "$WORK/paint-years.json" >"$WORK/years.out" 2>&1; then
+  [ "$(psql "SELECT subject||'|'||year_from||'|'||year_to||'|'||(year_note IS NOT NULL) FROM quiz_banks WHERE id='paint-years'")" = "arts|4|8|true" ] \
+    && ok "a package keeps its subject and school years, so the Learning home files it by year" \
+    || bad "package years dropped: $(psql "SELECT subject, year_from, year_to FROM quiz_banks WHERE id='paint-years'")"
+else bad "the copy with school years would not install"; sed 's/^/      /' "$WORK/years.out"; fi
 
 # The least-privilege role has to be able to do this too, or the command only
 # works as a superuser and the grants in schema-packages.sql are decoration.

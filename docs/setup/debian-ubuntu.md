@@ -31,7 +31,9 @@ back from a power cut on its own. Laptop tip: ignore the lid, see below.
 ## Step 1: packages
 
     sudo apt update
-    sudo apt install -y git nftables openssl curl
+    sudo apt install -y git nftables openssl curl python3 nodejs
+    # nodejs runs the parent dashboard on the host (the portal runs in a container).
+    # Later, for HTTPS on the dashboard: Tailscale and caddy (docs/OPERATIONS.md).
 
     # Docker Engine + compose plugin, Docker's official path:
     curl -fsSL https://get.docker.com | sudo sh
@@ -150,13 +152,29 @@ agent in it, and say:
 > deploy.sh, then verify. Show me anything you run with sudo, and stop
 > and ask if a verification step fails.
 
+## Step 7: the parent dashboard
+
+`deploy.sh` does not start it, on purpose: it can switch a child's internet
+off, so where it listens is your decision. Copy
+`config/systemd-user/genkan-dashboard.service` to `~/.config/systemd/user/`,
+set its paths and `BIND` to your tailnet address (never `0.0.0.0`), then:
+
+    systemctl --user daemon-reload && systemctl --user enable --now genkan-dashboard
+    loginctl enable-linger "$USER"     # keep it running after you log out
+
+Setting `DASH_TOKEN` in that unit is worth doing. Then, optionally,
+`tools/enable-https.sh` for a real certificate on :8444.
+[../OPERATIONS.md](../OPERATIONS.md) has the detail.
+
 ## Verification
 
-    docker ps                              # genkan-gw, genkan-adguard, genkan-portal, postgres
+    docker ps                              # genkan-gw, genkan-adguard, genkan-portal, genkan-speedtest, postgres
     docker logs genkan-gw | tail -20       # "safe to own it", "firewall loaded", "island is UP"
     systemctl status kids-nic-warden       # active; "handover done" in the journal
-    kidnet status && kidnet allow-status   # CLI works, safety net populated
-    sudo test/container-test.sh            # the full 26-check proof
+    genkan status && genkan allow-status   # CLI works, safety net populated
+    systemctl list-timers 'kids-*'         # twelve timers, all waiting
+    genkan-health                          # the whole box, in plain words
+    sudo test/container-test.sh            # the full 36-check proof
     sudo ufw status                        # unchanged, exactly as you left it
 
 Then join the kids' network from a phone: a `192.168.60.x` lease, working

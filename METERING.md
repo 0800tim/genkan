@@ -36,7 +36,7 @@ do it.
 | gaming (Roblox/Fortnite/Steam/consoles) | YES | the main issue |
 | video (YouTube, Shorts, TikTok, Netflix) | YES | time-wasting |
 | download (game, console and OS updates) | counted, never charged | bandwidth, not screen time. See below |
-| social (Insta/Snap) | no | blockable, but not counted: it overlaps video |
+| social (Insta/Snap/Facebook) | YES, from the per-service meter | one minute per tick in which any social service was really used. See below |
 | audio (Spotify, Apple Music) | NO | "singing in the shower" is fine |
 | schoolwork (Drive/Docs/Khan) | NO | encourage it |
 | chess, messaging Dad, general web | NO | not in a metered set |
@@ -86,6 +86,8 @@ day.
 scanned, it answered for exactly one category and for no uncategorised name at
 all. An address shared with anything else is never metered, and is deleted from
 `category_ips` if an earlier run had tagged it.
+`test/catmap-test.sh` holds the guard, the CDN front doors and the
+unroutable answers to this, against a stand-in AdGuard (2026-10-21).
 
 **Routable answers only.** A blocked query is answered with `0.0.0.0` and a
 rewritten one with the portal's address. Neither is a destination anybody sends
@@ -261,13 +263,35 @@ the red every minute and earning ten minutes back would not lift them out.
    plus the category set). Downloads are counted but never enforced. Music,
    schoolwork and chess are never metered.
 4. `kids-metering.timer` runs both each minute. Proven by test/meter-test.sh
-   (eight checks: active counts, idle ignored, budget reached, category
-   blocked, others untouched, and the grant path below).
+   (thirteen checks: active counts, idle ignored, budget reached, category
+   blocked, others untouched, the grant path below, and the new day, which is
+   the general budget coming back at midnight for a child the meter cut).
 5. `genkan grant <kid> <gaming|video> <min>` tops up ONE category: it raises
    that category's daily budget and clears an over-budget block for it. It
    deliberately cannot clear a block a parent set, only one the meter set, so
    earning time never overrides a parent's decision. `genkan bonus` remains the
    general-minutes grant.
+
+   **A quiz cannot buy back a category cap, and this is worth saying out loud
+   because it surprises people.** Passing a quiz credits `time_ledger.bonus_min`
+   and lifts an `out-of-time` block on `internet`. It does not add gaming
+   minutes and it does not clear an `over-budget` block on `gaming` or `video`.
+   So a child who burns their gaming hour still has the internet, still has the
+   portal, still has the reading list, and can still earn general minutes back,
+   but gaming stays shut until a parent grants more.
+
+   **This is deliberate and was confirmed as the wanted behaviour on
+   2026-09-09.** A cap a child can quiz their way out of is not a cap. General
+   minutes are a budget: run out, earn more, that is the whole learn-to-earn
+   bargain. A category cap is a limit on one KIND of thing, and the point of it
+   is that no amount of effort converts into more Roblox. Only a parent lifts
+   it, with `genkan grant <kid> gaming <min>` or the suggested-reward button on
+   the child's dashboard page.
+
+   The one thing still missing is that nobody TELLS the child which of the two
+   they have hit. The portal says "out of time" and offers quizzes; it does not
+   yet say "your gaming hour is done, quizzes will not reopen it, ask a parent".
+   That wording is the open item, not the rule.
 
 ## Bytes as well as minutes: per-service accounting
 
@@ -329,6 +353,61 @@ A minute is charged only when one of the child's personal devices was
 genuinely on the wire in the last three minutes: `devices.active_at`, written
 by genkan-devicescan for neighbours the kernel marks REACHABLE. Not the DHCP
 lease (a phone in a schoolbag holds one for a day), and not STALE presence.
-The honest edge that remains: a connected but idle device whose background
-traffic keeps it REACHABLE still costs minutes. Fixing that needs the same
-counter-based evidence the category meter uses, and is not built.
+That edge bit on 2026-09-24, so it is closed now (next section).
+
+## A minute is traffic, not presence (2026-09-24)
+
+REACHABLE only means the device answered on the wifi, and an idle iPad answers
+all day. One sat on the couch from 08:30 and was charged 180 minutes by
+11:31, while the category counters saw 32 minutes of play and no video.
+
+The meter now reads its own counter. `any_dev` in kids.nft counts every byte a
+device sends or receives through the gateway, except to the content-delivery
+addresses in `download_ips`, and genkan-meter reads and resets it each minute.
+A minute is charged only for a device that moved at least
+`GENERAL_ACTIVE_BYTES` (500 KB) in it. Measured on the live island the same
+afternoon: idle devices moved between a few hundred bytes and about 100 KB a
+minute, and a child playing Roblox moved 1 to 3 MB.
+
+What it still cannot tell apart, stated plainly:
+
+* A big background sync that is not in `download_ips` (iCloud photos, a
+  backup) looks like use and costs minutes while it runs.
+* Reading a long page moves almost nothing, so a quiet minute of reading can
+  go uncharged. That errs towards the child, which is the right way round.
+* If the counter cannot be read (the gateway restarting), the meter says so on
+  stderr and charges on presence for that minute rather than stop metering.
+
+## Social minutes come from the service meter (2026-10-03, branch social-minutes-count)
+
+Social was "blockable, but not counted", yet the Family page offered a social
+limit and said reaching it blocks social for the day. Nothing ever wrote a
+social minute, so that limit could never be reached.
+
+Social has no destination set of its own, because its CDNs overlap video. The
+per-service meter already measures each social app (Instagram, Snapchat,
+Facebook, X, Reddit, Discord, Pinterest) minute by minute, so genkan-servicemeter
+now adds ONE social minute per child per tick in which any of them moved more
+than `SERVICE_ACTIVE_BYTES`. Two apps open in the same minute are one minute.
+genkan-catmeter enforces the budget from `category_usage` like gaming and video.
+
+TikTok is filed as video in `services`, so it counts against video, not social.
+
+## Video is counted both ways (2026-10-03, branch video-counts-both-directions)
+
+The video counter used to see only what a device sends up. For a stream that is
+the acknowledgements: one child's YouTube averaged 190 to 270 KB a minute upward,
+against a 250 KB line, so most minutes of watching never counted. On 2026-09-26
+the video budget charged 2 minutes while the YouTube service meter saw 42, which
+meant a 60 minute YouTube limit was not really a limit.
+
+kids.nft now also counts what arrives FROM a video address, and genkan-catmeter
+adds that rule to a gateway started before the change. Streaming moves
+megabytes a minute down and clears the line easily. A paused video does not.
+
+Gaming is deliberately left counting upward only. Its minutes already match the
+Roblox service meter closely (61 against 62 on 2026-09-26), and a game update's
+download is what the rate rule exists to keep off the gaming budget.
+
+What changes for a household: the video budget starts catching what it was
+always meant to. Expect it to run out much sooner than it used to.

@@ -50,16 +50,11 @@ if ls /usr/local/bin/kidnet-* >/dev/null 2>&1; then rm -f /usr/local/bin/kidnet-
 echo "Validating firewall ruleset..."
 /usr/sbin/nft -c -f "$R/config/nftables/kids.nft" || { echo "REFUSING TO DEPLOY: kids.nft does not parse"; exit 1; }
 
-# Generate a real AdGuard admin password on first deploy (never ship one).
-if ! grep -q '^ADGUARD_PASS=' "$R/secrets.env"; then
-  APW="$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)"
-  AHASH="$(docker run --rm httpd:2.4-alpine htpasswd -nbBC 10 admin "$APW" 2>/dev/null | cut -d: -f2)"
-  # AdGuard needs $2a/$2b bcrypt; httpd emits $2y which AdGuard rejects. Normalise.
-  AHASH="${AHASH/\$2y\$/\$2b\$}"
-  sed -i "s|password: REPLACE_AT_DEPLOY_WITH_BCRYPT_HASH|password: $AHASH|" "$R/config/adguard/AdGuardHome.yaml"
-  { echo "ADGUARD_PASS=$APW"; echo "ADGUARD_URL=http://127.0.0.1:8853"; echo "ADGUARD_USER=admin"; } >> "$R/secrets.env"
-  echo "Generated AdGuard admin password (stored in secrets.env, hash seeded)."
-fi
+# AdGuard's admin password, and the seed config that carries its hash, written
+# outside git (config/adguard/seed.sh says why and how). It used to write the
+# hash into the tracked config/adguard/AdGuardHome.yaml, which left the repo
+# modified and genkan-upgrade refusing to run on every new box.
+bash "$R/config/adguard/seed.sh" "$R" || { echo "REFUSING TO DEPLOY: no AdGuard seed config"; exit 1; }
 
 # The daily budget must reset at local midnight, not UTC midnight. The
 # Postgres container runs UTC, so pin the database's timezone to the
@@ -106,6 +101,15 @@ if docker exec -i postgres psql -U postgres -d kids_network -tAc 'SELECT 1' >/de
     echo "WARNING: the bedtime tables did not load, so kids-schedule.timer will do nothing:"
     echo "$serr" | sed 's/^/  /'
   fi
+  # The watch's two tables, for the same reason: deploy.sh enables
+  # kids-watch.timer, and a watch with nowhere to keep its state fails every
+  # five minutes, which is the one failure nothing would report. Idempotent,
+  # like the bedtime file. It needs schema-notify.sql's wording table; on a
+  # database without it the wording rows fail and the tables still load.
+  werr=$(docker exec -i postgres psql -U postgres -d kids_network -q \
+           < "$R/config/db/schema-watch.sql" 2>&1 | grep '^ERROR' || true)
+  [ -z "$werr" ] && echo "The watch's tables are in place." \
+    || { echo "WARNING: config/db/schema-watch.sql did not fully load:"; echo "$werr" | sed 's/^/  /'; }
   # psql without ON_ERROR_STOP returns 0 even when a statement failed, so the
   # ERROR lines are what we actually read. A grant for a table this database
   # has not been given yet is worth naming, not worth stopping for.
@@ -139,6 +143,8 @@ install -m 0755 "$R/bin/genkan-dnslog"   /usr/local/bin/genkan-dnslog
 install -m 0755 "$R/bin/genkan-catmap"   /usr/local/bin/genkan-catmap
 install -m 0755 "$R/bin/genkan-catmeter" /usr/local/bin/genkan-catmeter
 install -m 0755 "$R/bin/genkan-devicescan" /usr/local/bin/genkan-devicescan
+install -m 0755 "$R/bin/genkan-segwatch"   /usr/local/bin/genkan-segwatch
+install -m 0755 "$R/bin/genkan-watch"      /usr/local/bin/genkan-watch
 install -m 0755 "$R/bin/genkan-classify"    /usr/local/bin/genkan-classify
 install -m 0755 "$R/bin/genkan-alerts"      /usr/local/bin/genkan-alerts
 install -m 0755 "$R/bin/genkan-servicemap"   /usr/local/bin/genkan-servicemap
@@ -147,6 +153,34 @@ install -m 0755 "$R/bin/genkan-tor-sync"    /usr/local/bin/genkan-tor-sync
 install -m 0755 "$R/bin/genkan-iot-policy"  /usr/local/bin/genkan-iot-policy
 install -m 0755 "$R/bin/genkan-schedule"    /usr/local/bin/genkan-schedule
 install -m 0755 "$R/bin/genkan-notify"      /usr/local/bin/genkan-notify
+# The web push sender genkan-notify runs for a phone that installed the app.
+install -d -m 0755 /usr/local/lib/genkan
+install -m 0644 "$R/dashboard/webpush.mjs"  /usr/local/lib/genkan/webpush.mjs
+# The camera hub's command, linked rather than copied: it finds its compose
+# file and the dashboard's modules from where it really lives, and a copy here
+# would go stale the way the kidnet copy once did (CLAUDE.md, "Traps").
+ln -sfn "$R/bin/genkan-cameras" /usr/local/bin/genkan-cameras
+# Where the dashboard keeps camera recordings (dashboard/recorder.mjs):
+# GENKAN_RECORDINGS_DIR in config.env (a big external drive, say), else
+# /var/lib/genkan/recordings. Owned by whoever runs the dashboard, readable by
+# nobody else. A folder set in config.env is made only on a drive of its own:
+# an unplugged drive leaves its mount point behind as an empty folder ON THE
+# SYSTEM DISK, so "the parent folder is there" proves nothing, and making it
+# there would quietly fill the system disk. If you really want it on the
+# system disk, make it yourself once; an existing folder is always kept.
+# test/recording-test.sh runs this block (between the markers) as it is.
+# >>> recordings folder
+RECDIR="$(grep -E '^GENKAN_RECORDINGS_DIR=' "$R/config.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'")"
+if [ -d "$RECDIR" ] || { [ -z "$RECDIR" ] && RECDIR=/var/lib/genkan/recordings; }; then
+  install -d -m 0700 -o "${SUDO_USER:-root}" "$RECDIR"
+elif [ ! -d "$(dirname "$RECDIR")" ]; then
+  echo "WARNING: $(dirname "$RECDIR") is not there (is the recordings drive mounted?); not making $RECDIR"
+elif [ "$(stat -c %d "$(dirname "$RECDIR")")" = "$(stat -c %d /)" ]; then
+  echo "WARNING: $(dirname "$RECDIR") is on the system disk (is the recordings drive mounted?); not making $RECDIR"
+else
+  install -d -m 0700 -o "${SUDO_USER:-root}" "$RECDIR"
+fi
+# <<< recordings folder
 # The pruner: nightly by timer, and what `genkan prune` hands over to.
 install -m 0755 "$R/bin/genkan-prune"       /usr/local/bin/genkan-prune
 # The release tooling. genkan-health is read-only and is the one a worried
@@ -173,49 +207,75 @@ install -m 0600 "$R/config.env"        /etc/kids-network/config.env
 printf '%s\n' "$R" > /etc/kids-network/genkan-root
 chmod 0644 /etc/kids-network/genkan-root
 [ -f /etc/kids-network/devices.conf ] || install -m 0644 "$R/config/devices.conf" /etc/kids-network/devices.conf
+# The shipped units name this repo by the path it lives at on the box it was
+# written on (/srv/projects/internal/kids-network): every worker reads
+# secrets.env from there, and kids-prune runs bin/genkan-prune from there. A
+# household that cloned it anywhere else got units that failed to start. Each
+# unit is installed with that path rewritten to wherever this repo really is.
+unit(){
+  local r; r=$(printf '%s' "$R" | sed 's/[&#\\]/\\&/g')
+  sed "s#/srv/projects/internal/kids-network#$r#g" "$1" > "/etc/systemd/system/$(basename "$1")"
+  chmod 0644 "/etc/systemd/system/$(basename "$1")"
+}
 install -m 0644 "$R/host/kids-nic-warden.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-meter.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-meter.timer"   /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-dnslog.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-dnslog.timer"   /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-metering.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-metering.timer"   /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-devicescan.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-devicescan.timer"   /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-services.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-services.timer"   /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-tor-sync.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-tor-sync.timer"   /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-prune.service"     /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-prune.timer"       /etc/systemd/system/
+unit "$R/config/systemd-network/kids-meter.service"
+unit "$R/config/systemd-network/kids-meter.timer"
+unit "$R/config/systemd-network/kids-dnslog.service"
+unit "$R/config/systemd-network/kids-dnslog.timer"
+unit "$R/config/systemd-network/kids-metering.service"
+unit "$R/config/systemd-network/kids-metering.timer"
+unit "$R/config/systemd-network/kids-devicescan.service"
+unit "$R/config/systemd-network/kids-devicescan.timer"
+unit "$R/config/systemd-network/kids-segwatch.service"
+unit "$R/config/systemd-network/kids-segwatch.timer"
+# The watch: genkan-health and the jobs every five minutes, an urgent alert for
+# what stays broken, a 07:30 digest for what is merely less than right. It
+# sends nothing itself; genkan-notify carries its alerts. See bin/genkan-watch.
+unit "$R/config/systemd-network/kids-watch.service"
+unit "$R/config/systemd-network/kids-watch.timer"
+unit "$R/config/systemd-network/kids-watch-digest.service"
+unit "$R/config/systemd-network/kids-watch-digest.timer"
+unit "$R/config/systemd-network/kids-services.service"
+unit "$R/config/systemd-network/kids-services.timer"
+unit "$R/config/systemd-network/kids-tor-sync.service"
+unit "$R/config/systemd-network/kids-tor-sync.timer"
+unit "$R/config/systemd-network/kids-prune.service"
+unit "$R/config/systemd-network/kids-prune.timer"
 # Scheduled bedtimes. Installed AND enabled, unlike the IoT timer below, because
 # the switch here is the data, not the unit: with no rows in `schedules` the
 # worker is a no-op, and a fresh install has none. The failure to avoid is a
 # parent setting a bedtime on the dashboard and it silently never running
 # because a timer they have never heard of was left off. See DECISIONS.md.
-install -m 0644 "$R/config/systemd-network/kids-schedule.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-schedule.timer"   /etc/systemd/system/
+unit "$R/config/systemd-network/kids-schedule.service"
+unit "$R/config/systemd-network/kids-schedule.timer"
 # Notifications to a parent's phone. Installed AND enabled, and like the
 # scheduler the switch is the data rather than the unit: with no rows in
 # notify_routes the worker sends nothing to anybody and says so, and a fresh
 # install has none. The failure to avoid is a parent adding a route on the
 # dashboard and it silently never firing because a timer they have never heard
 # of was left off. See docs/NOTIFICATIONS.md.
-install -m 0644 "$R/config/systemd-network/kids-notify.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-notify.timer"   /etc/systemd/system/
+unit "$R/config/systemd-network/kids-notify.service"
+unit "$R/config/systemd-network/kids-notify.timer"
 # Household IoT policy. Installed but deliberately NOT enabled: it ships in
 # observe mode and switching it on is a decision a parent makes once they have
 # read what it will do. See docs/HOUSEHOLD-SECURITY.md.
-install -m 0644 "$R/config/systemd-network/kids-iot-policy.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-iot-policy.timer"   /etc/systemd/system/
+unit "$R/config/systemd-network/kids-iot-policy.service"
+unit "$R/config/systemd-network/kids-iot-policy.timer"
 # The nightly AI note per child. Installed but deliberately NOT enabled: it
 # is the one worker that can make an outbound request, and it runs only when
 # the household has switched the card on (a child's page), set a key
 # (secrets.env) and enabled this timer by hand. Off, it prints one line and
 # exits. See PRIVACY-CHARTER.md P1 and docs/OPERATIONS.md.
 install -m 0755 "$R/bin/genkan-kid-summary"  /usr/local/bin/genkan-kid-summary
-install -m 0644 "$R/config/systemd-network/kids-summary.service" /etc/systemd/system/
-install -m 0644 "$R/config/systemd-network/kids-summary.timer"   /etc/systemd/system/
+unit "$R/config/systemd-network/kids-summary.service"
+unit "$R/config/systemd-network/kids-summary.timer"
+# The weekly digest on a phone. Installed but NOT enabled: a household that
+# has added a route already hears about what matters as it happens, and a
+# Monday message is one more thing on their phone, so it is theirs to switch
+# on: sudo systemctl enable --now kids-weekly-digest.timer. Enabled, it queues
+# one alert a week and kids-notify delivers it. See docs/NOTIFICATIONS.md.
+unit "$R/config/systemd-network/kids-weekly-digest.service"
+unit "$R/config/systemd-network/kids-weekly-digest.timer"
 systemctl daemon-reload
 
 # The rest of the Hearth-era migration: the containers. The compose project
@@ -241,7 +301,27 @@ if docker ps -a --format '{{.Names}}' | grep -qx 'hearth-gw'; then
 fi
 
 echo "Starting the stack..."
+# The portal's environment is an ALLOW-LIST: portal.env holds the handful of
+# variables the portal reads, copied from secrets.env on every deploy, and
+# compose.yaml gives the portal that file instead of secrets.env. Until
+# 2026-10-17 the portal got all of secrets.env (the AdGuard admin password, the
+# dashboard's token, the host's database address), and a secret added to it
+# later would have been handed to the one service children can reach.
+# Same owner and mode as secrets.env, and gitignored like it.
+pe="$R/portal.env"
+( umask 077
+  for v in KIDS_DB_URL_DOCKER KIDS_PORTAL_DB_URL_DOCKER PORTAL_PREVIEW_TOKEN; do
+    grep -E "^$v=" "$R/secrets.env" | tail -1 || true
+  done > "$pe.tmp" ) && mv -f "$pe.tmp" "$pe"
+chown --reference="$R/secrets.env" "$pe" 2>/dev/null || true
+grep -q '^KIDS_DB_URL_DOCKER=' "$pe" || echo "WARNING: secrets.env has no KIDS_DB_URL_DOCKER, so the kids' portal has no database to talk to"
 docker compose -f "$R/compose.yaml" --profile island up -d
+# The portal and the speed test run code mounted from this repo, read once at
+# start. `up -d` only recreates a container whose config changed, so a deploy
+# that changed nothing but dashboard/portal*.mjs or speedtest/ left the old
+# code serving the children until somebody restarted it by hand. A second or
+# two of portal, every deploy, is the price of a deploy meaning what it says.
+docker compose -f "$R/compose.yaml" --profile island restart portal speedtest >/dev/null
 systemctl enable --now kids-nic-warden.service
 # The warden is a long-running loop, so an edit to its unit or its script
 # (the migration above moved both) only takes effect on a restart.
@@ -250,11 +330,14 @@ systemctl enable --now kids-meter.timer
 systemctl enable --now kids-dnslog.timer
 systemctl enable --now kids-metering.timer
 systemctl enable --now kids-devicescan.timer
+systemctl enable --now kids-segwatch.timer
 systemctl enable --now kids-services.timer
 systemctl enable --now kids-tor-sync.timer
 systemctl enable --now kids-prune.timer
 systemctl enable --now kids-schedule.timer
 systemctl enable --now kids-notify.timer
+systemctl enable --now kids-watch.timer
+systemctl enable --now kids-watch-digest.timer
 
 # First Tor fetch runs now rather than up to a day from now, so @tor_nodes is
 # populated before anyone connects. Deliberately non-fatal: a failed fetch

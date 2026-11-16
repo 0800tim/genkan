@@ -135,7 +135,8 @@ BEGIN
   END IF;
 
   INSERT INTO quiz_banks (id, title, emoji, suggested_age_min, minutes_per_pass,
-                          pass_mark, questions_per_round, source_note, active, created_by)
+                          pass_mark, questions_per_round, source_note, active, created_by,
+                          subject, year_from, year_to, year_note)
   VALUES (bid,
           p->>'title',
           p->>'emoji',
@@ -146,8 +147,13 @@ BEGIN
           NULLIF(btrim(COALESCE(m->>'description', '')
                  || CASE WHEN m ? 'author' THEN ' (package by ' || (m->>'author') || ')' ELSE '' END), ''),
           true,
-          'package')
+          'package',
+          -- Where it sits in the school years, kept since 2026-10-20 (it was
+          -- dropped, so a package sat under "any year" on the Learning home).
+          p->>'subject', (p->>'year_from')::int, (p->>'year_to')::int, p->>'year_note')
   ON CONFLICT (id) DO UPDATE SET
+    subject = EXCLUDED.subject, year_from = EXCLUDED.year_from,
+    year_to = EXCLUDED.year_to, year_note = EXCLUDED.year_note,
     title = EXCLUDED.title, emoji = EXCLUDED.emoji,
     suggested_age_min = EXCLUDED.suggested_age_min,
     minutes_per_pass = EXCLUDED.minutes_per_pass,

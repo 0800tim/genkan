@@ -1,0 +1,705 @@
+{
+  "id": "money-maths",
+  "title": "Money Maths",
+  "emoji": "💰",
+  "suggested_age_min": 9,
+  "subject": "maths",
+  "year_from": 5,
+  "year_to": 9,
+  "year_note": "Change, totals and saving fit NZ Curriculum Level 3 (about Years 5 and 6); percentages, GST and simple interest are Level 4 and 5 (Years 7 to 9), so the bank ramps across that band.",
+  "minutes_per_pass": 10,
+  "pass_mark": 8,
+  "questions_per_round": 10,
+  "source_note": "2026-10-03. Every numeric answer is computed by the script that wrote the bank, not typed. Facts: New Zealand GST is 15%; 5c coins were withdrawn in 2006, leaving 10c, 20c, 50c, $1 and $2 coins; cash totals are rounded to the nearest 10c. Wrong choices are common slips (forgetting GST, 15% of a GST-inclusive price, the discount instead of the sale price).",
+  "questions": [
+    {
+      "id": "mm-001",
+      "prompt": "You buy something for $6.50 and pay with a $10 note. How much change do you get?",
+      "choices": [
+        "$4.50",
+        "$6.50",
+        "$3.00",
+        "$3.50"
+      ],
+      "answer_index": 3,
+      "difficulty": 1,
+      "explanation": "Change is what you paid minus the price: $10.00 minus $6.50 is $3.50."
+    },
+    {
+      "id": "mm-002",
+      "prompt": "You buy something for $13.00 and pay with a $20 note. How much change do you get?",
+      "choices": [
+        "$13.00",
+        "$8.00",
+        "$7.00",
+        "$6.50"
+      ],
+      "answer_index": 2,
+      "difficulty": 1,
+      "explanation": "Change is what you paid minus the price: $20.00 minus $13.00 is $7.00."
+    },
+    {
+      "id": "mm-003",
+      "prompt": "You buy something for $2.80 and pay with a $5 note. How much change do you get?",
+      "choices": [
+        "$3.20",
+        "$2.20",
+        "$2.80",
+        "$1.70"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Change is what you paid minus the price: $5.00 minus $2.80 is $2.20."
+    },
+    {
+      "id": "mm-004",
+      "prompt": "You buy something for $7.45 and pay with a $20 note. How much change do you get?",
+      "choices": [
+        "$12.55",
+        "$13.55",
+        "$12.05",
+        "$7.45"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Change is what you paid minus the price: $20.00 minus $7.45 is $12.55."
+    },
+    {
+      "id": "mm-005",
+      "prompt": "You buy something for $23.60 and pay with a $50 note. How much change do you get?",
+      "choices": [
+        "$25.90",
+        "$27.40",
+        "$23.60",
+        "$26.40"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "Change is what you paid minus the price: $50.00 minus $23.60 is $26.40."
+    },
+    {
+      "id": "mm-006",
+      "prompt": "You buy something for $11.90 and pay with a $20 note. How much change do you get?",
+      "choices": [
+        "$9.10",
+        "$7.60",
+        "$8.10",
+        "$11.90"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Change is what you paid minus the price: $20.00 minus $11.90 is $8.10."
+    },
+    {
+      "id": "mm-007",
+      "prompt": "You buy something for $3.75 and pay with a $10 note. How much change do you get?",
+      "choices": [
+        "$7.25",
+        "$3.75",
+        "$5.75",
+        "$6.25"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "Change is what you paid minus the price: $10.00 minus $3.75 is $6.25."
+    },
+    {
+      "id": "mm-008",
+      "prompt": "You buy something for $36.85 and pay with a $50 note. How much change do you get?",
+      "choices": [
+        "$14.15",
+        "$12.65",
+        "$13.15",
+        "$36.85"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "Change is what you paid minus the price: $50.00 minus $36.85 is $13.15."
+    },
+    {
+      "id": "mm-009",
+      "prompt": "What do items costing $2.50 and $1.50 add up to?",
+      "choices": [
+        "$4.00",
+        "$4.10",
+        "$5.00",
+        "$3.00"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Add the dollars, then the cents: the total is $4.00."
+    },
+    {
+      "id": "mm-010",
+      "prompt": "What do items costing $3.00 and $4.50 add up to?",
+      "choices": [
+        "$6.50",
+        "$7.60",
+        "$8.50",
+        "$7.50"
+      ],
+      "answer_index": 3,
+      "difficulty": 1,
+      "explanation": "Add the dollars, then the cents: the total is $7.50."
+    },
+    {
+      "id": "mm-011",
+      "prompt": "What do items costing $4.20 and $2.95 add up to?",
+      "choices": [
+        "$7.25",
+        "$6.15",
+        "$8.15",
+        "$7.15"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "Add the dollars, then the cents: the total is $7.15."
+    },
+    {
+      "id": "mm-012",
+      "prompt": "What do items costing $1.85, $3.40 and $2.25 add up to?",
+      "choices": [
+        "$8.50",
+        "$7.60",
+        "$7.50",
+        "$6.50"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Add the dollars, then the cents: the total is $7.50."
+    },
+    {
+      "id": "mm-013",
+      "prompt": "What do items costing $6.99 and $2.49 add up to?",
+      "choices": [
+        "$9.58",
+        "$10.48",
+        "$8.48",
+        "$9.48"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "Add the dollars, then the cents: the total is $9.48."
+    },
+    {
+      "id": "mm-014",
+      "prompt": "Which of these is NOT a coin you can spend in New Zealand today?",
+      "choices": [
+        "5c",
+        "$2",
+        "10c",
+        "50c"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "New Zealand stopped using 5c coins in 2006. The coins today are 10c, 20c, 50c, $1 and $2."
+    },
+    {
+      "id": "mm-015",
+      "prompt": "Paying cash in New Zealand, a $4.37 total is usually rounded to what?",
+      "choices": [
+        "$4.35",
+        "$4.37",
+        "$4.40",
+        "$4.30"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "With no 5c coins, cash totals are rounded to the nearest 10 cents, so $4.37 becomes $4.40."
+    },
+    {
+      "id": "mm-016",
+      "prompt": "How many 20c coins make $1?",
+      "choices": [
+        "4",
+        "5",
+        "10",
+        "20"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Five lots of 20 cents is 100 cents, which is $1."
+    },
+    {
+      "id": "mm-017",
+      "prompt": "How many $2 coins make $10?",
+      "choices": [
+        "2",
+        "5",
+        "20",
+        "10"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Five lots of $2 is $10."
+    },
+    {
+      "id": "mm-018",
+      "prompt": "Something costs $10.00 before GST. GST in New Zealand is 15%. What does it cost with GST?",
+      "choices": [
+        "$1.50",
+        "$12.50",
+        "$11.50",
+        "$15.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "15% of $10.00 is $1.50, so with GST it costs $10.00 plus $1.50, which is $11.50."
+    },
+    {
+      "id": "mm-019",
+      "prompt": "Something costs $20.00 before GST. GST in New Zealand is 15%. What does it cost with GST?",
+      "choices": [
+        "$21.50",
+        "$30.00",
+        "$3.00",
+        "$23.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 3,
+      "explanation": "15% of $20.00 is $3.00, so with GST it costs $20.00 plus $3.00, which is $23.00."
+    },
+    {
+      "id": "mm-020",
+      "prompt": "Something costs $100.00 before GST. GST in New Zealand is 15%. What does it cost with GST?",
+      "choices": [
+        "$101.50",
+        "$150.00",
+        "$15.00",
+        "$115.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 3,
+      "explanation": "15% of $100.00 is $15.00, so with GST it costs $100.00 plus $15.00, which is $115.00."
+    },
+    {
+      "id": "mm-021",
+      "prompt": "Something costs $40.00 before GST. GST in New Zealand is 15%. What does it cost with GST?",
+      "choices": [
+        "$6.00",
+        "$41.50",
+        "$46.00",
+        "$60.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "15% of $40.00 is $6.00, so with GST it costs $40.00 plus $6.00, which is $46.00."
+    },
+    {
+      "id": "mm-022",
+      "prompt": "Something costs $60.00 before GST. GST in New Zealand is 15%. What does it cost with GST?",
+      "choices": [
+        "$61.50",
+        "$90.00",
+        "$9.00",
+        "$69.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 4,
+      "explanation": "15% of $60.00 is $9.00, so with GST it costs $60.00 plus $9.00, which is $69.00."
+    },
+    {
+      "id": "mm-023",
+      "prompt": "Something costs $8.00 before GST. GST in New Zealand is 15%. What does it cost with GST?",
+      "choices": [
+        "$12.00",
+        "$9.20",
+        "$1.20",
+        "$9.50"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "15% of $8.00 is $1.20, so with GST it costs $8.00 plus $1.20, which is $9.20."
+    },
+    {
+      "id": "mm-024",
+      "prompt": "A price of $115.00 already includes 15% GST. How much of it is GST?",
+      "choices": [
+        "$16.00",
+        "$17.25",
+        "$15.00",
+        "$100.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 5,
+      "explanation": "The price is 115% of the before-GST price, so the GST is 15/115 (which is 3/23) of $115.00: $15.00. Taking 15% of $115.00 is the common mistake."
+    },
+    {
+      "id": "mm-025",
+      "prompt": "A price of $23.00 already includes 15% GST. How much of it is GST?",
+      "choices": [
+        "$3.45",
+        "$3.00",
+        "$4.00",
+        "$20.00"
+      ],
+      "answer_index": 1,
+      "difficulty": 5,
+      "explanation": "The price is 115% of the before-GST price, so the GST is 15/115 (which is 3/23) of $23.00: $3.00. Taking 15% of $23.00 is the common mistake."
+    },
+    {
+      "id": "mm-026",
+      "prompt": "A price of $46.00 already includes 15% GST. How much of it is GST?",
+      "choices": [
+        "$6.00",
+        "$6.90",
+        "$40.00",
+        "$7.00"
+      ],
+      "answer_index": 0,
+      "difficulty": 5,
+      "explanation": "The price is 115% of the before-GST price, so the GST is 15/115 (which is 3/23) of $46.00: $6.00. Taking 15% of $46.00 is the common mistake."
+    },
+    {
+      "id": "mm-027",
+      "prompt": "A price of $230.00 already includes 15% GST. How much of it is GST?",
+      "choices": [
+        "$34.50",
+        "$30.00",
+        "$200.00",
+        "$31.00"
+      ],
+      "answer_index": 1,
+      "difficulty": 5,
+      "explanation": "The price is 115% of the before-GST price, so the GST is 15/115 (which is 3/23) of $230.00: $30.00. Taking 15% of $230.00 is the common mistake."
+    },
+    {
+      "id": "mm-028",
+      "prompt": "Shoes cost $40.00. The sale takes 25% off. What is the sale price?",
+      "choices": [
+        "$15.00",
+        "$35.00",
+        "$30.00",
+        "$10.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "25% of $40.00 is $10.00, so the sale price is $40.00 minus that: $30.00."
+    },
+    {
+      "id": "mm-029",
+      "prompt": "Shoes cost $60.00. The sale takes 10% off. What is the sale price?",
+      "choices": [
+        "$6.00",
+        "$59.00",
+        "$50.00",
+        "$54.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 3,
+      "explanation": "10% of $60.00 is $6.00, so the sale price is $60.00 minus that: $54.00."
+    },
+    {
+      "id": "mm-030",
+      "prompt": "Shoes cost $45.00. The sale takes 20% off. What is the sale price?",
+      "choices": [
+        "$25.00",
+        "$9.00",
+        "$36.00",
+        "$41.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "20% of $45.00 is $9.00, so the sale price is $45.00 minus that: $36.00."
+    },
+    {
+      "id": "mm-031",
+      "prompt": "Shoes cost $80.00. The sale takes 15% off. What is the sale price?",
+      "choices": [
+        "$65.00",
+        "$73.00",
+        "$68.00",
+        "$12.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "15% of $80.00 is $12.00, so the sale price is $80.00 minus that: $68.00."
+    },
+    {
+      "id": "mm-032",
+      "prompt": "Shoes cost $25.00. The sale takes 40% off. What is the sale price?",
+      "choices": [
+        "$-15.00",
+        "$10.00",
+        "$15.00",
+        "$20.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "40% of $25.00 is $10.00, so the sale price is $25.00 minus that: $15.00."
+    },
+    {
+      "id": "mm-033",
+      "prompt": "Shoes cost $120.00. The sale takes 30% off. What is the sale price?",
+      "choices": [
+        "$90.00",
+        "$89.00",
+        "$36.00",
+        "$84.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 4,
+      "explanation": "30% of $120.00 is $36.00, so the sale price is $120.00 minus that: $84.00."
+    },
+    {
+      "id": "mm-034",
+      "prompt": "Which is better value: 500 g for $3.00, or 1 kg (1000 g) for $5.00?",
+      "choices": [
+        "You cannot tell without the brand",
+        "The 500 g pack",
+        "The 1 kg pack",
+        "They cost exactly the same"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "Compare per 100 g: 500 g for $3.00 is 60c per 100 g, and 1000 g for $5.00 is 50c per 100 g. The 1 kg pack is cheaper per 100 g."
+    },
+    {
+      "id": "mm-035",
+      "prompt": "Which is better value: 2 L for $4.50, or 3 L for $6.30?",
+      "choices": [
+        "The 2 L bottle",
+        "The 3 L bottle",
+        "You cannot tell without the brand",
+        "They cost exactly the same"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "Per litre: $4.50 / 2 is $2.25, and $6.30 / 3 is $2.10. The 3 L bottle is cheaper per litre."
+    },
+    {
+      "id": "mm-036",
+      "prompt": "Which is better value: 6 eggs for $4.20, or 10 eggs for $6.50?",
+      "choices": [
+        "You cannot tell without the brand",
+        "They cost exactly the same",
+        "The 10 eggs",
+        "The 6 eggs"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "Per egg: $4.20 / 6 is 70c, and $6.50 / 10 is 65c. The 10 eggs are cheaper each."
+    },
+    {
+      "id": "mm-037",
+      "prompt": "Which is better value: 250 g for $2.00, or 750 g for $6.30?",
+      "choices": [
+        "The 750 g pack",
+        "They cost exactly the same",
+        "You cannot tell without the brand",
+        "The 250 g pack"
+      ],
+      "answer_index": 3,
+      "difficulty": 3,
+      "explanation": "Compare per 100 g: 250 g for $2.00 is 80c per 100 g, and 750 g for $6.30 is 84c per 100 g. Here the smaller pack is the better buy, so always check."
+    },
+    {
+      "id": "mm-038",
+      "prompt": "You save $10.00 a week. How many weeks until you have at least $60.00?",
+      "choices": [
+        "5",
+        "50",
+        "6",
+        "7"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "60 divided by 10 is 6, and you need whole weeks, so it takes 6 weeks."
+    },
+    {
+      "id": "mm-039",
+      "prompt": "You save $5.00 a week. How many weeks until you have at least $45.00?",
+      "choices": [
+        "9",
+        "10",
+        "40",
+        "8"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "45 divided by 5 is 9, and you need whole weeks, so it takes 9 weeks."
+    },
+    {
+      "id": "mm-040",
+      "prompt": "You save $8.00 a week. How many weeks until you have at least $70.00?",
+      "choices": [
+        "10",
+        "9",
+        "62",
+        "8"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "70 divided by 8 is 8.75, and you need whole weeks, so it takes 9 weeks."
+    },
+    {
+      "id": "mm-041",
+      "prompt": "You save $12.00 a week. How many weeks until you have at least $100.00?",
+      "choices": [
+        "88",
+        "8",
+        "10",
+        "9"
+      ],
+      "answer_index": 3,
+      "difficulty": 3,
+      "explanation": "100 divided by 12 is 8.33333, and you need whole weeks, so it takes 9 weeks."
+    },
+    {
+      "id": "mm-042",
+      "prompt": "You save $6.00 a week. How many weeks until you have at least $55.00?",
+      "choices": [
+        "11",
+        "49",
+        "9",
+        "10"
+      ],
+      "answer_index": 3,
+      "difficulty": 3,
+      "explanation": "55 divided by 6 is 9.16667, and you need whole weeks, so it takes 10 weeks."
+    },
+    {
+      "id": "mm-043",
+      "prompt": "4 people share a $48.00 bill equally. How much does each pay?",
+      "choices": [
+        "$13.00",
+        "$16.00",
+        "$9.60",
+        "$12.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "$48.00 divided by 4 is $12.00 each."
+    },
+    {
+      "id": "mm-044",
+      "prompt": "3 people share a $36.00 bill equally. How much does each pay?",
+      "choices": [
+        "$9.00",
+        "$18.00",
+        "$13.00",
+        "$12.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "$36.00 divided by 3 is $12.00 each."
+    },
+    {
+      "id": "mm-045",
+      "prompt": "6 people share a $75.00 bill equally. How much does each pay?",
+      "choices": [
+        "$13.50",
+        "$10.71",
+        "$12.50",
+        "$15.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "$75.00 divided by 6 is $12.50 each."
+    },
+    {
+      "id": "mm-046",
+      "prompt": "7 people share a $91.00 bill equally. How much does each pay?",
+      "choices": [
+        "$15.17",
+        "$14.00",
+        "$13.00",
+        "$11.38"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "$91.00 divided by 7 is $13.00 each."
+    },
+    {
+      "id": "mm-047",
+      "prompt": "You put $200.00 in a savings account paying 5% interest a year, simple interest. How much interest after 1 year?",
+      "choices": [
+        "$20.00",
+        "$210.00",
+        "$5.00",
+        "$10.00"
+      ],
+      "answer_index": 3,
+      "difficulty": 4,
+      "explanation": "5% of $200.00 is $10.00 a year, and over 1 year that is $10.00."
+    },
+    {
+      "id": "mm-048",
+      "prompt": "You put $500.00 in a savings account paying 2% interest a year, simple interest. How much interest after 1 year?",
+      "choices": [
+        "$20.00",
+        "$510.00",
+        "$10.00",
+        "$2.00"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "2% of $500.00 is $10.00 a year, and over 1 year that is $10.00."
+    },
+    {
+      "id": "mm-049",
+      "prompt": "You put $300.00 in a savings account paying 4% interest a year, simple interest. How much interest after 2 years?",
+      "choices": [
+        "$24.00",
+        "$12.00",
+        "$324.00",
+        "$48.00"
+      ],
+      "answer_index": 0,
+      "difficulty": 5,
+      "explanation": "4% of $300.00 is $12.00 a year, and over 2 years that is $24.00."
+    },
+    {
+      "id": "mm-050",
+      "prompt": "You put $1,000.00 in a savings account paying 3% interest a year, simple interest. How much interest after 3 years?",
+      "choices": [
+        "$90.00",
+        "$180.00",
+        "$1,090.00",
+        "$30.00"
+      ],
+      "answer_index": 0,
+      "difficulty": 5,
+      "explanation": "3% of $1,000.00 is $30.00 a year, and over 3 years that is $90.00."
+    },
+    {
+      "id": "mm-051",
+      "prompt": "You have $20.00 and spend $6.50 and $4.00. How much is left?",
+      "choices": [
+        "$10.50",
+        "$9.60",
+        "$9.00",
+        "$9.50"
+      ],
+      "answer_index": 3,
+      "difficulty": 2,
+      "explanation": "Add what you spent ($10.50), then take it from $20.00: $9.50 is left."
+    },
+    {
+      "id": "mm-052",
+      "prompt": "You have $50.00 and spend $12.90 and $18.50 and $9.95. How much is left?",
+      "choices": [
+        "$8.65",
+        "$9.65",
+        "$41.35",
+        "$8.15"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Add what you spent ($41.35), then take it from $50.00: $8.65 is left."
+    },
+    {
+      "id": "mm-053",
+      "prompt": "You have $15.00 and spend $3.20 and $5.80. How much is left?",
+      "choices": [
+        "$6.00",
+        "$7.00",
+        "$9.00",
+        "$5.50"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Add what you spent ($9.00), then take it from $15.00: $6.00 is left."
+    }
+  ]
+}

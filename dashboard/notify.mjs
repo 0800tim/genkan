@@ -60,6 +60,30 @@ function parseQuiet(v) {
 const hhmm = min => min === null || min === undefined ? ""
   : `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 
+// The scheme and host of a target and nothing else. This used to be the SQL
+// substring '^https?://[^/]+', which kept a webhook's user:password@ in front
+// of the host and ran on through ?topic=... or #... when no path followed the
+// host: the secret the line was there to hide. The URL parser's host never
+// holds the credentials; an address it cannot parse is not shown at all.
+//
+// Two kinds have no web address at all, and used to read as "an address
+// Genkan cannot read": a command route is a program on this box (shown by its
+// file name, which is a name, not a secret: the program and its keys are
+// root-owned in /etc/genkan/notify.d), and a web push route is one phone
+// (its endpoint IS the secret, so it is never shown).
+export function shownHost(target, kind = "") {
+  if (kind === "command") {
+    const name = String(target || "").split("/").pop();
+    return /^[A-Za-z0-9._-]{1,64}$/.test(name) ? `the program ${name} on this box` : "a program on this box";
+  }
+  if (kind === "webpush") return "a phone with the dashboard installed";
+  try {
+    const u = new URL(String(target));
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "an address that is not a web address";
+    return `${u.protocol}//${u.host}`;
+  } catch { return "an address Genkan cannot read"; }
+}
+
 // ---------------------------------------------------------------------------
 // Reading
 // ---------------------------------------------------------------------------
@@ -71,11 +95,13 @@ export async function notifyData(q) {
     SELECT id, name, kind, min_severity, categories, quiet_start_min, quiet_end_min,
            quiet_urgent, include_detail, max_per_hour, enabled, in_quiet,
            sent_last_hour, last_sent_at, last_ok_at, last_error, last_error_at,
-           -- The target is a secret (an ntfy topic name IS the password), so the
-           -- page shows only enough to tell two routes apart, never the whole URL.
-           substring(target from '^https?://[^/]+') AS host
+           target
       FROM notify_route_state ORDER BY name`, null);
   if (routes === null) return { missing: true };
+  // The target is a secret (an ntfy topic name IS the password), so the page
+  // shows only enough to tell two routes apart, never the whole URL, and the
+  // URL itself goes no further than this loop.
+  for (const r of routes) { r.host = shownHost(r.target, r.kind); delete r.target; }
   const [pending, log, wording] = await Promise.all([
     safe(`SELECT route, severity, category, count(*)::int AS n, min(ts) AS oldest
             FROM notify_pending GROUP BY 1,2,3 ORDER BY 1,2 DESC, 4 DESC`, []),
@@ -126,9 +152,12 @@ export async function notifyApi(q, body, { runTool }) {
       return { ok: true, out: `Route "${name}" added. Nothing is proven until you send it a test.` };
     }
 
-    const [cur] = await q("SELECT id FROM notify_routes WHERE name=$1", [name]);
+    const [cur] = await q("SELECT id, kind FROM notify_routes WHERE name=$1", [name]);
     if (!cur) return bad("No route by that name.");
     const target = String(body.target || "").trim();
+    // A phone's route points at its sign-up, not an address: giving it a URL
+    // would cut it off from the phone and leave the sign-up behind.
+    if (target && cur.kind === "webpush") return bad("A phone has no address to change. To move alerts to another phone, sign that phone up on its own dashboard.");
     if (target) { const t = badTarget(target); if (t) return bad(t); }
     await q(`UPDATE notify_routes SET min_severity=$2, categories=$3, quiet_start_min=$4,
                quiet_end_min=$5, quiet_urgent=$6, include_detail=$7,
@@ -149,8 +178,14 @@ export async function notifyApi(q, body, { runTool }) {
 
   if (action === "remove") {
     if (!NAME_RE.test(name)) return bad("which route?");
-    const rows = await q("DELETE FROM notify_routes WHERE name=$1 RETURNING 1", [name]);
+    const rows = await q("DELETE FROM notify_routes WHERE name=$1 RETURNING kind, target", [name]);
     if (!rows.length) return bad("No route by that name.");
+    // A phone's route goes with its sign-up, or the card would still say the
+    // phone is signed up while nothing is sent to it.
+    for (const r of rows) {
+      const m = r.kind === "webpush" && /^webpush:(\d+)$/.exec(r.target || "");
+      if (m) await q("DELETE FROM push_subscriptions WHERE id=$1", [Number(m[1])]).catch(() => {});
+    }
     return { ok: true, out: `Removed "${name}", and everything Genkan remembered about sending to it.` };
   }
 

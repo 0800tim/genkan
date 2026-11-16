@@ -96,6 +96,8 @@ GRANT SELECT ON people_devices           TO kids_agent;
 GRANT SELECT ON time_remaining           TO kids_agent;
 GRANT SELECT ON unclaimed_devices        TO kids_agent;
 GRANT SELECT ON device_policy_effective  TO kids_agent;
+-- The gateway (kids_app) fills @hub_cams from this; the CLI reads it too.
+GRANT SELECT ON hub_camera_ips TO kids_app, kids_agent;
 GRANT SELECT ON device_access_pairs      TO kids_agent;
 GRANT SELECT ON quiz_form                TO kids_agent;
 GRANT SELECT ON quiz_difficulty_form     TO kids_agent;
@@ -118,7 +120,18 @@ GRANT INSERT                         ON block_events  TO kids_agent;  -- the aud
 GRANT SELECT, INSERT, UPDATE         ON time_ledger   TO kids_agent;  -- budgets, bonus, spend
 GRANT SELECT, INSERT                 ON time_events   TO kids_agent;  -- earn/grant/penalty history
 GRANT SELECT, INSERT, UPDATE, DELETE ON category_state    TO kids_agent;  -- DELETE: a guest going home
-GRANT SELECT, INSERT, UPDATE         ON category_budgets  TO kids_agent;
+GRANT SELECT, INSERT, UPDATE, DELETE ON category_budgets  TO kids_agent;  -- DELETE: `genkan budget <kid> <cat> none`
+-- bin/genkan-watch: how long each problem has lasted, and when it last ran.
+-- Guarded, so a database that has not loaded schema-watch.sql still takes
+-- every other grant in this file.
+DO $$ BEGIN
+  IF to_regclass('watch_state') IS NOT NULL THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON watch_state TO kids_agent;
+    GRANT SELECT, UPDATE ON watch_runs TO kids_agent;
+  END IF;
+END $$;
+GRANT SELECT, INSERT, UPDATE, DELETE ON category_extra    TO kids_agent;
+GRANT SELECT ON category_budget_today TO kids_agent;
 GRANT SELECT, INSERT, UPDATE         ON category_usage    TO kids_agent;
 GRANT SELECT, INSERT, UPDATE, DELETE ON category_ips      TO kids_agent;  -- DELETE: withdraw a shared address
 GRANT SELECT, INSERT, UPDATE         ON service_ips       TO kids_agent;
@@ -192,6 +205,8 @@ GRANT USAGE ON SEQUENCE device_access_grants_id_seq TO kids_agent;
 -- only ever updates it, never inserts or deletes.
 GRANT SELECT, INSERT, UPDATE, DELETE ON device_state TO kids_agent;
 GRANT SELECT, UPDATE                 ON house_state  TO kids_agent;
+GRANT SELECT, UPDATE                 ON dinner_state TO kids_agent;
+GRANT SELECT ON dinner_status TO kids_agent;
 GRANT SELECT ON device_sweeps       TO kids_agent;
 GRANT SELECT ON house_status        TO kids_agent;
 GRANT SELECT ON blocked_device_ips  TO kids_agent;
@@ -215,6 +230,14 @@ GRANT SELECT, INSERT ON notify_sent    TO kids_agent;  -- append only, on purpos
 GRANT SELECT, INSERT, DELETE ON notify_log TO kids_agent;
 GRANT USAGE ON SEQUENCE notify_sent_id_seq TO kids_agent;
 GRANT USAGE ON SEQUENCE notify_log_id_seq  TO kids_agent;
+-- The weekly digest's one-a-week gate (genkan-notify digest). Guarded: a
+-- database that has not loaded the new schema-notify.sql has no such table.
+DO $$ BEGIN
+  IF to_regclass('digest_runs') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON digest_runs TO kids_agent;
+    GRANT SELECT ON digest_runs TO kids_app;
+  END IF;
+END $$;
 
 -- The release log (config/db/schema-release.sql). bin/genkan-upgrade and
 -- bin/genkan-rollback append one row per thing that happened to this box:
@@ -255,8 +278,41 @@ GRANT SELECT ON children, devices, dhcp_leases, dns_log, time_ledger, time_event
 GRANT INSERT ON time_ledger, time_events, block_events TO kids_app;   -- earning, and the audit trail
 GRANT UPDATE ON time_ledger, category_state TO kids_app;              -- crediting minutes, earned-back
 GRANT UPDATE, DELETE ON children TO kids_app;                          -- the Family page edits people
+-- The gateway raises its alerts as kids_app (segment guard, a failed reconcile,
+-- the camera watch) and acknowledges its own when they clear; the camera hub's
+-- bark listener raises its alerts with the same login. Until 2026-11-17 this
+-- line was missing: the household box had the grant from an old manual step,
+-- so nothing looked wrong there, but on a fresh install every gateway alert
+-- failed silently. test/db-role-test.sh holds it now.
+-- Table-wide rights first taken away, because a household box can carry an
+-- old hand-run GRANT ALL: kids_app may add an alert and mark one seen, and may
+-- not rewrite, delete or truncate the history.
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON alerts FROM kids_app;
+GRANT SELECT, INSERT, UPDATE (acknowledged) ON alerts TO kids_app;
 GRANT UPDATE ON devices TO kids_app;                                   -- naming, sweeps, tiers, claims
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO kids_app;             -- the id columns behind the inserts
+
+-- The kids' portal signing in a child (config/db/schema-portal.sql).
+--
+-- kids_app is the PORTAL's role, so it needs to read the digest to check a
+-- PIN, write a failed attempt so guessing can be slowed, and read the one
+-- settings row. It must NOT be able to write children.portal_pin: setting a
+-- child's PIN is a parent's act and goes through `genkan pin set` as
+-- kids_agent, audited. UPDATE on children is already granted above for the
+-- Family page, which is a real hole in that argument and is why `genkan pin`
+-- writes the audit row rather than trusting the grant to be the control.
+--
+-- INSERT but no DELETE on the attempts table: the portal may record a failure
+-- and may never erase one. Clearing them is the nightly pruner's job, as the
+-- database owner, exactly like every other retained table.
+GRANT SELECT, INSERT ON portal_settings      TO kids_app;   -- first-run secret, ON CONFLICT DO NOTHING
+GRANT SELECT, INSERT ON portal_pin_attempts  TO kids_app;
+GRANT SELECT         ON child_day_usage      TO kids_app;
+GRANT SELECT         ON category_usage       TO kids_app;   -- the child's own trends page
+
+GRANT SELECT, INSERT, UPDATE ON portal_settings     TO kids_agent;  -- `genkan pin` policy
+GRANT SELECT, DELETE         ON portal_pin_attempts TO kids_agent;  -- `genkan pin status`, and unlocking
+GRANT SELECT                 ON child_day_usage     TO kids_agent;
 
 -- DELETE on devices, for `genkan forget`. A phone that randomises its MAC
 -- leaves a row behind every time it rotates, and a household that never
@@ -267,3 +323,123 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO kids_app;             -- the id
 -- device that has been named or given an owner unless --force, so the
 -- accident it guards against is forgetting somebody's phone silently.
 GRANT DELETE ON devices TO kids_agent;
+
+-- The tombstone that makes a forget stick. genkan forget writes one,
+-- genkan-devicescan reads it before creating a device from a lease and deletes
+-- it again once the device is genuinely back on the wire. See the long comment
+-- in schema-devices.sql for why a lease alone cannot be trusted to say so.
+-- UPDATE is in the list because forgetting the same MAC twice refreshes
+-- forgotten_at through ON CONFLICT DO UPDATE, and ON CONFLICT DO UPDATE needs
+-- the UPDATE privilege even when the row is new. Granting only SELECT, INSERT
+-- and DELETE looked complete and failed on the second forget of any device.
+GRANT SELECT, INSERT, UPDATE, DELETE ON forgotten_devices TO kids_agent;
+GRANT SELECT ON forgotten_devices TO kids_app;    -- so the Devices page can explain a gap
+
+-- ---------------------------------------------------------------------------
+-- kids_portal: the kids' portal's own role (2026-10-17)
+-- ---------------------------------------------------------------------------
+-- The portal is the one service the children's devices can reach, and until
+-- now it connected as kids_app, the parent dashboard's role. A portal bug or a
+-- compromised portal could therefore delete bedtimes, edit children, redirect
+-- alerts, switch on the outbound AI note and set budgets
+-- (docs/SECURITY-REVIEW-2026-10.md, open item 1). This role holds exactly what
+-- the portal's own SQL needs, statement by statement, and nothing else:
+--
+--   * read the family, the clock and the child's own record;
+--   * credit earned minutes (time_ledger.bonus_min, time_events) and lift an
+--     out-of-time block (category_state, four columns only);
+--   * record quiz rounds, answers, study visits, badges, job claims, PIN tries
+--     and device claims, and bind a claimed device (two columns of devices).
+--
+-- NOLOGIN until a household gives it a password. The portal uses it only when
+-- KIDS_PORTAL_DB_URL(_DOCKER) is set, and falls back to kids_app otherwise, so
+-- loading this file changes nothing on its own. test/portal-test.sh runs the
+-- portal as this role; test/db-role-test.sh proves what it cannot do.
+-- Each grant is skipped for a table this database has not been given yet.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kids_portal') THEN
+    CREATE ROLE kids_portal NOLOGIN;
+  END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO kids_portal', current_database());
+END $$;
+GRANT USAGE ON SCHEMA public TO kids_portal;
+DO $$
+DECLARE g text[];
+BEGIN
+  FOREACH g SLICE 1 IN ARRAY ARRAY[
+    -- identity and claiming
+    ['SELECT', 'children'], ['SELECT', 'policies'], ['SELECT', 'claim_settings'],
+    ['SELECT, UPDATE (child_id, claim_pending)', 'devices'],
+    ['SELECT, INSERT', 'device_claims'], ['SELECT, INSERT', 'portal_settings'],
+    ['SELECT, INSERT', 'portal_pin_attempts'],
+    -- minutes: the ledger it credits, the audit it appends, the block it lifts
+    ['SELECT, INSERT, UPDATE (bonus_min)', 'time_ledger'],
+    ['SELECT, INSERT', 'time_events'], ['INSERT', 'block_events'],
+    ['SELECT, UPDATE (blocked, speed, since, set_by)', 'category_state'],
+    -- the child's own record and the clock, read only
+    ['SELECT', 'time_remaining'], ['SELECT', 'child_day_usage'], ['SELECT', 'category_usage'],
+    ['SELECT', 'goals'], ['SELECT', 'alerts'], ['SELECT', 'blocked_device_ips'],
+    ['SELECT', 'dinner_state'], ['SELECT', 'house_state'], ['SELECT', 'slow_lane_children'],
+    ['SELECT', 'slow_settings'], ['SELECT', 'schedule_next'],
+    -- READ ONLY, and needed although no portal statement names them: a view
+    -- runs with its owner's rights, but the SQL functions inside one run with
+    -- the CALLER's. schedule_next calls schedule_windows(), which reads the
+    -- three schedule tables; blocked_device_ips calls ips_in_scope(), which
+    -- reads people and device_sweeps. Without these the portal's bedtime and
+    -- dinner lines fail, and the portal catches it and quietly says nothing
+    -- (found 2026-10-17 in the postgres log, not by any test).
+    ['SELECT', 'schedules'], ['SELECT', 'schedule_overrides'], ['SELECT', 'schedule_extensions'],
+    ['SELECT', 'people'], ['SELECT', 'device_sweeps'],
+    -- quizzes, jobs and badges
+    ['SELECT', 'quiz_banks'], ['SELECT', 'quiz_bank_questions'], ['SELECT', 'quiz_bank_summary'],
+    ['SELECT', 'earn_settings_effective'], ['SELECT', 'quiz_packages'], ['SELECT', 'quiz_settings'],
+    ['SELECT', 'task_offer_effective'], ['SELECT', 'board_settings'],
+    ['SELECT, INSERT', 'earn_claims'], ['SELECT, INSERT', 'quiz_rounds'],
+    ['SELECT, INSERT', 'quiz_answers'], ['SELECT, INSERT', 'child_badges'],
+    ['SELECT, INSERT', 'quiz_study_visits'],
+    -- a goal a child suggests: the asking columns only, so the portal can
+    -- never write a status, a decision or a goal (schema-goals.sql)
+    ['SELECT, INSERT (child_id, metric, direction, target_min, note, via)', 'goal_proposals']
+  ] LOOP
+    IF to_regclass('public.' || g[2]) IS NOT NULL THEN
+      EXECUTE format('GRANT %s ON %I TO kids_portal', g[1], g[2]);
+    END IF;
+  END LOOP;
+  -- USAGE, not UPDATE: nextval for its own inserts, never setval.
+  FOREACH g SLICE 1 IN ARRAY ARRAY[
+    ['time_events_id_seq'], ['block_events_id_seq'], ['quiz_rounds_id_seq'], ['earn_claims_id_seq'],
+    ['device_claims_id_seq'], ['portal_pin_attempts_id_seq'], ['child_badges_id_seq'],
+    ['quiz_study_visits_id_seq'], ['goal_proposals_id_seq']
+  ] LOOP
+    IF to_regclass('public.' || g[1]) IS NOT NULL THEN
+      EXECUTE format('GRANT USAGE ON SEQUENCE %I TO kids_portal', g[1]);
+    END IF;
+  END LOOP;
+END $$;
+
+-- kids_bark: the camera hub's bark listener (config/cameras/barkwatch/), which
+-- decodes sound a camera sends and so should hold as little as possible. It
+-- reads which cameras to listen to and adds a 'bark' alert; nothing else.
+-- NOLOGIN until a parent gives it a password (docs/CAMERAS.md), and until
+-- then genkan-cameras hands the listener the dashboard's login instead and
+-- says so.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kids_bark') THEN
+    CREATE ROLE kids_bark NOLOGIN;
+  END IF;
+  EXECUTE format('GRANT CONNECT ON DATABASE %I TO kids_bark', current_database());
+END $$;
+GRANT USAGE ON SCHEMA public TO kids_bark;
+GRANT SELECT ON hub_camera_ips TO kids_bark;
+GRANT INSERT ON alerts TO kids_bark;
+GRANT USAGE ON SEQUENCE alerts_id_seq TO kids_bark;
+
+-- Web push (dashboard/push.mjs): the dashboard records a phone's subscription
+-- and its route, and removes them; genkan-notify, as kids_agent, reads them to
+-- send and removes a phone that has unsubscribed.
+GRANT SELECT, INSERT, DELETE ON push_subscriptions TO kids_app;
+-- A phone signing up again replaces its keys and name (INSERT ... ON CONFLICT
+-- DO UPDATE), which needs UPDATE on exactly those columns and no others.
+GRANT UPDATE (p256dh, auth, label) ON push_subscriptions TO kids_app;
+GRANT USAGE ON SEQUENCE push_subscriptions_id_seq TO kids_app;
+GRANT SELECT, DELETE ON push_subscriptions TO kids_agent;

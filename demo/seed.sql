@@ -250,8 +250,11 @@ INSERT INTO quiz_settings (child_id, bank_id, enabled, minutes, set_by) VALUES
 
 -- Quiz passes, as time_events. Piper's climb is the visible half of her story:
 -- the gaming line falls, this one rises.
+-- Today's are only the ones already played: a pass dated this evening, read
+-- at lunchtime, rests its bank until after midnight.
 INSERT INTO time_events (ts, child_id, minutes, kind, reason, "by")
-SELECT d.day + (time '16:20') + (random() * interval '3 hours'),
+SELECT * FROM (
+SELECT d.day + (time '16:20') + (random() * interval '3 hours') AS ts,
        c.id, v.mins, 'earn', 'quiz:' || v.bank, 'portal'
 FROM d_days d
 JOIN children c ON c.kind='child'
@@ -263,7 +266,8 @@ CROSS JOIN LATERAL (VALUES
   CASE c.name WHEN 'Piper' THEN 15 WHEN 'Rangi' THEN 10 ELSE 10 END,
   CASE c.name WHEN 'Piper' THEN 0.22 + 0.45*(1-d.old) ELSE 0.30 END)
 ) AS v(bank, mins, chance)
-WHERE c.name IN ('Piper','Rangi','Nova') AND random() < v.chance;
+WHERE c.name IN ('Piper','Rangi','Nova') AND random() < v.chance
+) played WHERE played.ts <= now();
 
 -- Chore claims. The old ones were decided, the newest three are still waiting,
 -- which is what puts a queue on the home page.
@@ -304,7 +308,8 @@ INSERT INTO time_events (ts, child_id, minutes, kind, reason, "by") VALUES
 
 -- Graded quiz rounds, passes and fails, so the difficulty ramp has form to read.
 INSERT INTO quiz_rounds (ts, child_id, bank_id, asked, correct, passed, minutes, profile, avg_difficulty)
-SELECT d.day + (time '16:30') + (random() * interval '3 hours'),
+SELECT * FROM (
+SELECT d.day + (time '16:30') + (random() * interval '3 hours') AS ts,
        c.id,
        CASE c.name WHEN 'Piper' THEN 'nz-geography' WHEN 'Rangi' THEN 'times-tables' ELSE 'madagascar-animals' END,
        10, r.correct, r.correct >= 7,
@@ -314,7 +319,8 @@ SELECT d.day + (time '16:30') + (random() * interval '3 hours'),
 FROM d_days d
 JOIN children c ON c.kind='child'
 CROSS JOIN LATERAL (SELECT LEAST(10, GREATEST(3, round(5 + 3*(1-d.old) + (random()-0.4)*3)::int)) AS correct) r
-WHERE c.name IN ('Piper','Rangi','Nova') AND d.ago < 30 AND random() < 0.5;
+WHERE c.name IN ('Piper','Rangi','Nova') AND d.ago < 30 AND random() < 0.5
+) played WHERE played.ts <= now();
 
 INSERT INTO quiz_answers (round_id, seq, question_id, difficulty, correct)
 SELECT r.id, s, 'q' || s, 1 + ((s + r.id) % 5), s <= r.correct

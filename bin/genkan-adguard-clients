@@ -58,7 +58,7 @@ set -uo pipefail
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 
 MAP=$(psqll "
   SELECT c.name||'|'||c.policy_tier||'|'||c.kind||'|'

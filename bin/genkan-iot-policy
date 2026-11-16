@@ -85,7 +85,7 @@ PG="${PG_CONTAINER:-postgres}"
 # COPY ... TO PROGRAM. See config/db/grants.sql for what it may touch and why.
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 log(){ echo "genkan-iot-policy: $*"; }
 # Alerts land in the same table the dashboard reads. Never fatal.
 alert(){ psqll "INSERT INTO alerts(severity,category,detail) VALUES('$1','iot-policy','$(printf '%s' "$2" | sed "s/'/''/g")')" >/dev/null 2>&1 || true; }
@@ -367,6 +367,15 @@ generate(){
   # The safety net is untouchable. IoT policy has no business anywhere near
   # the help lines, and this rule guarantees it can never get near them.
   echo "ip daddr @kids_allow return comment \"safety net is never policed here\""
+  # The camera hub on the host (DECISIONS.md, "A camera hub on the host",
+  # 2026-11-16). Its RTSP and ONVIF to a camera a parent named are not the
+  # internet starting a conversation, and kids.nft already allows exactly
+  # that and nothing more, so it is handed back rather than dropped below.
+  # Only when the loaded firewall has the hub's sets: an older kids.nft would
+  # refuse a rule that names them, and with it this whole policy.
+  if nftx list set $TABLE hub_src >/dev/null 2>&1; then
+    echo "iifname != \"$KIDS_IF\" ip saddr @hub_src ip daddr @hub_cams tcp dport { 554, 2020 } return comment \"camera hub\""
+  fi
 
   # Inbound from the internet. NAT already makes this very hard; saying it out
   # loud means it does not depend on NAT staying correct forever.
@@ -533,27 +542,91 @@ show(){ local id; id=$(dev_id "$1"); [ -n "$id" ] || { echo "unknown device '$1'
                 'to other IoT  '||talk_to_iot||E'\n'||
                 'to phones     '||talk_to_personal||E'\n'||
                 'from phones   '||reachable_from_personal||E'\n'||
+                'from the hub  '||CASE WHEN reachable_from_hub THEN 'yes, TCP 554 and 2020 from the host' ELSE 'no' END||E'\n'||
+                'bark alerts   '||CASE WHEN bark_alerts AND reachable_from_hub THEN 'yes' WHEN bark_alerts THEN 'asked for, but the hub may not reach it' ELSE 'no' END||E'\n'||
+                '  how         '||bark_minutes||' barking minute(s) in a row ('||bark_per_minute||'+ barking seconds each, at '||bark_sensitivity||'); '||
+                  CASE WHEN bark_repeat_min > 0 THEN 'reminders every '||bark_repeat_min||' min' ELSE 'no reminders' END||'; a new bout after '||bark_bout_gap_min||' quiet min; '||
+                  CASE WHEN bark_urgent THEN 'urgent (through quiet hours)' ELSE 'a warning (held in quiet hours)' END||E'\n'||
+                'motion alerts '||CASE WHEN motion_alerts AND reachable_from_hub THEN 'yes: '||motion_kinds||', then quiet '||motion_cooldown_min||' min; '||
+                  CASE WHEN motion_urgent THEN 'urgent' ELSE 'a warning' END WHEN motion_alerts THEN 'asked for, but the hub may not reach it' ELSE 'no' END||E'\n'||
+                'recording     '||CASE WHEN record_motion AND reachable_from_hub THEN 'on motion ('||motion_kinds||'), kept '||record_keep_days||' days'||
+                  CASE WHEN record_cloud THEN ', and sent encrypted to the cloud store, kept there '||record_cloud_days||' days' ELSE ', on this box only' END
+                  WHEN record_motion THEN 'asked for, but the hub may not reach it' ELSE 'no' END||E'\n'||
                 'source        '||CASE WHEN overridden THEN 'parent override' ELSE 'class default' END
          FROM device_policy_effective WHERE device_id=$id" | grep . \
-  || echo "device $1 is not an active smart device with a reserved address, so no policy applies"; }
+  || { echo "device $1 is not an active smart device with a reserved address, so no policy applies"; return 0; }
+  # The camera watch's record for a camera named for the hub: how often the
+  # hub has opened it, what has been refused, and where it talks out to.
+  local ip; ip=$(psqll "SELECT ip FROM hub_camera_ips h JOIN device_policy_effective e USING (ip) WHERE e.device_id=$id" 2>/dev/null)
+  [ -n "$ip" ] || return 0
+  local js=""; js="$( { for st in hub_seen cam_probe cam_inward cam_p2p cam_out; do nftx -j list set $TABLE $st 2>/dev/null; echo; done; } )"
+  printf '%s\n' "$js" | python3 -c '
+import sys, json
+ip = sys.argv[1]; rows = {"hub_seen": [], "cam_probe": [], "cam_inward": [], "cam_p2p": [], "cam_out": []}
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    try: d = json.loads(line)
+    except Exception: continue
+    for blk in d.get("nftables", []):
+        st = blk.get("set")
+        if not st or st.get("name") not in rows: continue
+        for e in st.get("elem", []) or []:
+            el = e.get("elem", e) if isinstance(e, dict) else e
+            if not isinstance(el, dict): continue
+            v = el.get("val"); n = (el.get("counter") or {}).get("packets", 0)
+            rows[st["name"]].append((v["concat"] if isinstance(v, dict) and "concat" in v else [v], n))
+hub = sum(n for v, n in rows["hub_seen"] if v[0] == ip)
+print("hub connections %s since the firewall last loaded" % hub)
+probes = [(v, n) for v, n in rows["cam_probe"] if v[1] == ip]
+print("refused        " + (", ".join("%s on port %s (%s)" % (v[0], v[2], n) for v, n in probes) if probes else "nothing in the last day"))
+inward = [(v, n) for v, n in rows["cam_inward"] if v[0] == ip]
+print("reached inward " + (", ".join("%s port %s (%s)" % (v[1], v[2], n) for v, n in inward) if inward else "never in the last day"))
+p2p = [(v, n) for v, n in rows["cam_p2p"] if v[0] == ip]
+print("app, direct   " + (", ".join("%s port %s (%s, refused)" % (v[1], v[2], n) for v, n in p2p) + " (a phone app trying to reach it directly; not alerted)" if p2p else "nothing in the last day"))
+out = sorted(((v, n) for v, n in rows["cam_out"] if v[0] == ip), key=lambda r: -r[1])
+print("talks out to   " + ("%d places in the last week, busiest first:" % len(out) if out else "nothing recorded yet"))
+for v, n in out[:12]: print("                 %s port %s (%s new connections)" % (v[1], v[2], n))
+' "$ip"; }
 
 setfield(){ local id f v; id=$(dev_id "$1"); [ -n "$id" ] || { echo "unknown device '$1'"; exit 1; }
   ck_id "$id"; f="$2"; v="$3"
   case "$f" in
     internet_out) case "$v" in none|vendor|full) ;; *) echo "internet_out must be none, vendor or full"; exit 1;; esac
                   v="'$v'";;
-    inbound_from_wan|talk_to_iot|talk_to_personal|reachable_from_personal)
+    bark_sensitivity) [[ "$v" =~ ^0?\.[0-9]{1,2}$ ]] && python3 -c 'import sys; sys.exit(0 if 0.05 <= float(sys.argv[1]) <= 0.95 else 1)' "$v" \
+                      || { echo "bark_sensitivity is a score from 0.05 (hears more) to 0.95 (hears less); the default is 0.3"; exit 1; };;
+    bark_per_minute|bark_minutes) [[ "$v" =~ ^[0-9]{1,2}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 30 ] || { echo "$f is a whole number from 1 to 30"; exit 1; };;
+    bark_repeat_min|bark_bout_gap_min) [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -le 240 ] || { echo "$f is minutes, 0 to 240"; exit 1; }
+                      [ "$f" = bark_bout_gap_min ] && [ "$v" -lt 1 ] && { echo "bark_bout_gap_min is at least 1 minute"; exit 1; } ;;
+    motion_kinds) [[ "$v" =~ ^(motion|people|pet|vehicle|tamper|intrusion|linecross)(,(motion|people|pet|vehicle|tamper|intrusion|linecross))*$ ]] \
+                  || { echo "motion_kinds is a comma list of: motion people pet vehicle tamper intrusion linecross"; exit 1; }
+                  v="'$v'";;
+    record_cloud_days) [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 365 ] || { echo "record_cloud_days is days, 1 to 365"; exit 1; };;
+    record_keep_days) [[ "$v" =~ ^[0-9]{1,2}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 60 ] || { echo "record_keep_days is days, 1 to 60"; exit 1; };;
+    motion_cooldown_min) [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 240 ] || { echo "motion_cooldown_min is minutes, 1 to 240"; exit 1; };;
+    inbound_from_wan|talk_to_iot|talk_to_personal|reachable_from_personal|reachable_from_hub|bark_alerts|bark_urgent|motion_alerts|motion_urgent|record_motion|record_cloud)
                   case "$v" in yes|true|on|1) v=true;; no|false|off|0) v=false;; *) echo "$f must be yes or no"; exit 1;; esac;;
     vendor) local vid; vid=$(psqll "SELECT id FROM vendor_clouds WHERE lower(vendor)=lower('$(printf '%s' "$v" | tr -cd 'A-Za-z0-9_-')')")
             [ -n "$vid" ] || { echo "unknown vendor '$v' (see: SELECT vendor FROM vendor_clouds)"; exit 1; }
             ck_id "$vid"; f=vendor_id; v="$vid";;
-    *) echo "field must be one of: internet_out inbound_from_wan talk_to_iot talk_to_personal reachable_from_personal vendor"; exit 1;;
+    *) echo "field must be one of: internet_out inbound_from_wan talk_to_iot talk_to_personal reachable_from_personal reachable_from_hub bark_alerts bark_sensitivity bark_per_minute bark_minutes bark_repeat_min bark_bout_gap_min bark_urgent motion_alerts motion_kinds motion_cooldown_min motion_urgent record_motion record_keep_days record_cloud record_cloud_days vendor"; exit 1;;
   esac
   psqll "INSERT INTO device_policy(device_id,$f,set_by) VALUES($id,$v,'parent')
          ON CONFLICT (device_id) DO UPDATE SET $f=$v, set_by='parent', updated_ts=now()" >/dev/null
   psqll "INSERT INTO block_events(target_type,target_ref,action,source,actor)
          VALUES('iot-policy','device $id',' $f=$v','manual','genkan-iot-policy')" >/dev/null
-  echo "genkan-iot-policy: $f set for device $id; run 'genkan-iot-policy apply' to make it real"; }
+  # The hub's camera list is read by the gateway's own reconcile loop, not by
+  # apply, so it is live within about 15 seconds either way.
+  if [[ "$f" == motion_* || "$f" == record_* ]]; then
+    echo "genkan-iot-policy: $f set for device $id; the dashboard picks it up within a minute"
+  elif [[ "$f" == bark_* ]]; then
+    echo "genkan-iot-policy: $f set for device $id; the bark listener picks it up within a minute"
+  elif [ "$f" = reachable_from_hub ]; then
+    echo "genkan-iot-policy: $f set for device $id; the gateway picks it up within 15 seconds"
+  else
+    echo "genkan-iot-policy: $f set for device $id; run 'genkan-iot-policy apply' to make it real"
+  fi; }
 
 grant(){ local s t; s=$(dev_id "$1"); t=$(dev_id "$2"); ck_text "${3:-}"
   [ -n "$s" ] || { echo "unknown device '$1'"; exit 1; }

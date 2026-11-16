@@ -51,6 +51,7 @@ DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
 HEALTH_FILE="${GENKAN_HEALTH_FILE:-/var/lib/genkan/health.json}"
 TOR_NODES_FILE="${TOR_NODES_FILE:-/var/lib/genkan/tor-nodes.txt}"
+TLS_CERT="${GENKAN_TLS_CERT:-/var/lib/genkan/tls/genkan.crt}"
 
 JSON=0; QUIET=0; WAIT=0; WRITE=""; DETAIL=0
 while [ $# -gt 0 ]; do
@@ -212,11 +213,67 @@ run_checks(){
   #    point is plugged into this and nothing else.
   if running "$GW"; then
     if docker exec "$GW" ip link show kids0 >/dev/null 2>&1; then
-      add ok nic "The children's network card is connected" "kids0 is present inside the gateway."
+      # PRESENT IS NOT CONNECTED. Until 2026-10-03 this line passed on a card
+      # that existed, and for two days the card had no cable signal at all:
+      # the kids' access point had been plugged into the house network, the
+      # children were on it with no filter, no budget and no bedtime, and this
+      # check said "connected" every time it was asked.
+      local carrier; carrier="$(docker exec "$GW" cat /sys/class/net/kids0/carrier 2>/dev/null || true)"
+      if [ "$carrier" = 1 ]; then
+        add ok nic "The children's network card is connected" "kids0 is present inside the gateway and has a cable signal."
+      else
+        add fail nic "The children's wifi is not plugged into Genkan" \
+          "The network card is there but has no cable signal, so nothing on the kids' wifi is going through Genkan. If the children still have internet, their access point is plugged into the house network instead, and nothing is filtered, metered or put to bed. Move its cable back to the USB adapter on this box, then run: genkan ap-check"
+      fi
     else
       add fail nic "The children's network card is missing" \
         "Either the USB network adapter has fallen out, or the safety guard refused to start because another router is still serving that cable. Check: sudo docker logs $GW | tail -20"
     fi
+  fi
+
+  # 7b. Has anything on the kids' network asked for anything lately? The
+  #     lookup check above asks from INSIDE the box, so it passes with nobody
+  #     on the island at all. Cameras, locks and lights ask all day and all
+  #     night, and a child on bedtime still asks (and lands on the portal), so
+  #     six silent hours always means something is wrong: no link, the access
+  #     point on the house network, or the query log not being read.
+  #     The island's network is read off the gateway's own kids0, the way
+  #     genkan-segwatch and `genkan ap-check` do, because KIDS_SUBNET is a
+  #     setting: a fixed 192.168.60.0/24 here told every household on another
+  #     subnet that nothing had looked anything up "since never".
+  local quiet="" island=""
+  island="$(docker exec "$GW" ip -4 -o addr show kids0 2>/dev/null | awk '{print $4; exit}')"
+  island="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$island" 2>/dev/null || true)"
+  [[ "$island" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || island="${KIDS_SUBNET:-}"
+  [[ "$island" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || island="192.168.60.0/24"
+  quiet="$(docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc \
+        "SELECT CASE WHEN max(ts) IS NULL THEN 'never'
+                     WHEN max(ts) < now() - interval '6 hours'
+                     THEN to_char(max(ts),'FMDay DD Mon at HH24:MI') END
+           FROM dns_log WHERE client_ip << '$island'::inet" </dev/null 2>/dev/null || true)"
+  # Silence in the records is not always silence on the wire. A device Genkan
+  # does not know falls through to the household catch-all, which filters it
+  # as a guest and, by design, keeps no record of what it looks up. A phone or
+  # tablet with a private (randomised) wifi address is always such a device,
+  # so on 2026-11-16 a parent's phone streaming video on the kids' wifi was
+  # reported as "nothing has looked anything up since never". A private
+  # address is one whose first byte has the locally administered bit set
+  # (second hex digit 2, 6, a or e). Counted off the gateway's neighbour table.
+  local privates=0
+  privates="$(docker exec "$GW" ip neigh show dev kids0 2>/dev/null \
+    | awk '$0 !~ /FAILED|INCOMPLETE/ { for (i=1;i<NF;i++) if ($i=="lladdr") print tolower($(i+1)) }' \
+    | grep -c -E '^.[26ae]:' || true)"
+  [[ "$privates" =~ ^[0-9]+$ ]] || privates=0
+  if [ -n "$quiet" ]; then
+    local headline="Nothing on the kids' network has looked anything up since $quiet"
+    [ "$quiet" = never ] && headline="Genkan has no record of anything on the kids' network looking anything up"
+    local why="Devices on the kids' wifi ask for names all day and all night, so hours of silence means they are not reaching Genkan. Check the cable from the kids' access point to this box first, then whether the children's devices have joined the house wifi."
+    if [ "$privates" -gt 0 ]; then
+      local them="$privates devices on the kids' wifi right now use"
+      [ "$privates" = 1 ] && them="1 device on the kids' wifi right now uses"
+      why="$them a private (randomised) wifi address. Genkan cannot tell whose it is, so it is filtered as a guest and, like every guest, nothing it looks up is recorded. That can be all this silence is. If it belongs to a child, turn off Private Wi-Fi Address (iPhone and iPad) or Randomised MAC (Android) for this network on that device and join again, so Genkan knows it. $why"
+    fi
+    add warn island "$headline" "$why"
   fi
 
   # 8. The database. Every budget, every earned minute, every device name.
@@ -257,15 +314,23 @@ run_checks(){
   # 10. The timers that do the work between commands. A stopped meter is the
   #     quiet failure: nothing looks broken, the budgets just stop counting.
   if command -v systemctl >/dev/null 2>&1; then
-    local stopped=""
-    for t in kids-meter kids-dnslog kids-metering kids-devicescan kids-services kids-tor-sync kids-schedule; do
+    local stopped="" failing=""
+    # A timer can be active while the job it starts fails on every run, so the
+    # job's last result is asked as well (until 2026-10-16 only the timer was,
+    # and a meter that errored every minute read as "running").
+    for t in kids-meter kids-dnslog kids-metering kids-devicescan kids-services kids-tor-sync kids-schedule \
+             kids-notify kids-prune kids-segwatch kids-watch kids-watch-digest; do
       systemctl list-unit-files "$t.timer" >/dev/null 2>&1 || continue
       systemctl is-enabled "$t.timer" >/dev/null 2>&1 || continue
-      systemctl is-active  "$t.timer" >/dev/null 2>&1 || stopped="$stopped $t"
+      systemctl is-active  "$t.timer" >/dev/null 2>&1 || { stopped="$stopped $t"; continue; }
+      systemctl is-failed --quiet "$t.service" 2>/dev/null && failing="$failing $t"
     done
     if [ -n "$stopped" ]; then
       add fail timers "Some of Genkan's background jobs have stopped" \
         "Stopped:$stopped. Time will not be counted down and bedtimes may not fire. Restart with: sudo systemctl start$(printf ' %s.timer' $stopped)"
+    elif [ -n "$failing" ]; then
+      add fail timers "Some of Genkan's background jobs are failing every time they run" \
+        "Failing:$failing. Their timers are on, but each run ends in an error. See why with: journalctl$(printf ' -u %s' $failing) -n 30"
     else
       add ok timers "The background jobs are running" \
         "Time counting, device scanning and bedtimes are all on their clocks."
@@ -304,6 +369,43 @@ for b in d.get("nftables",[]):
     fi
   else
     add ok tor "The Tor relay block is in force" "$tor_n relay addresses in the firewall."
+  fi
+
+  # 12. The dashboard's HTTPS certificate, if there is one. tools/enable-https.sh
+  #     fetches a tailnet certificate that lasts 90 days, and nothing renews
+  #     it. On 2026-11-16 the household's was found with eleven days left
+  #     only because somebody happened to look. A warning, never a failure:
+  #     the children's internet does not depend on it, only the parent's
+  #     https address for the dashboard does, and the plain address still
+  #     works. Fourteen days' notice reaches the 07:30 watch digest about two
+  #     weeks before it matters. No certificate file (HTTPS never set up)
+  #     says nothing.
+  if [ -f "$TLS_CERT" ]; then
+    local tls_end="" tls_epoch="" tls_days=""
+    tls_end="$(openssl x509 -in "$TLS_CERT" -noout -enddate 2>/dev/null | cut -d= -f2)"
+    # An empty end date must stay empty: date -d "" is today, which would
+    # read a file that is not a certificate as one that expired this morning.
+    [ -n "$tls_end" ] && tls_epoch="$(date -d "$tls_end" +%s 2>/dev/null || true)"
+    local renew="Renew it from the Genkan folder with: tools/enable-https.sh (it asks for your password). Only the dashboard's https address depends on it; the children's internet does not."
+    if [[ ! "$tls_epoch" =~ ^[0-9]+$ ]]; then
+      add warn tls "The dashboard's HTTPS certificate cannot be read" \
+        "$TLS_CERT is there but is not a certificate this check can read. $renew"
+    else
+      tls_days=$(( (tls_epoch - $(date +%s)) / 86400 ))
+      local tls_when; tls_when="$(date -d "@$tls_epoch" '+%A %-d %B %Y')"
+      if [ "$tls_epoch" -le "$(date +%s)" ]; then
+        add warn tls "The dashboard's HTTPS certificate has expired" \
+          "It ran out on $tls_when, so the https address for the dashboard shows a security warning. $renew"
+      elif [ "$tls_days" -lt 14 ]; then
+        local in_days="in $tls_days days"
+        [ "$tls_days" = 1 ] && in_days="tomorrow"
+        [ "$tls_days" = 0 ] && in_days="within a day"
+        add warn tls "The dashboard's HTTPS certificate runs out $in_days" \
+          "It is valid until $tls_when. $renew"
+      else
+        add ok tls "The dashboard's HTTPS certificate is valid" "Until $tls_when, $tls_days days from now."
+      fi
+    fi
   fi
 }
 

@@ -25,6 +25,7 @@ INSERT INTO retention (what, keep_days, note) VALUES
   ('quiz_rounds',   730, 'How a child has been going. Two years lets a parent see real progress. quiz_answers has no timestamp of its own and cascades from here, so pruning a round takes its answers with it.'),
   ('category_usage',730, 'Daily minutes per category. Small, aggregated, and what the Week and Trends pages are built on.'),
   ('service_usage', 730, 'Daily minutes per service. Same reasoning.'),
+  ('category_extra',730, 'Extra minutes a parent granted for one day. Small, and kept as long as the usage it explains.'),
   ('dhcp_leases',   30,  'Which address a device had. Operational, not interesting after a month.'),
   ('device_claims', 365, 'Who said a device was theirs, including the wrong-PIN attempts a parent should be able to see.')
 ON CONFLICT (what) DO NOTHING;
@@ -62,6 +63,7 @@ SELECT r.what, r.keep_days, r.note,
          WHEN 'quiz_rounds'    THEN (SELECT min(ts)   FROM quiz_rounds)
          WHEN 'category_usage' THEN (SELECT min(day)::timestamptz FROM category_usage)
          WHEN 'service_usage'  THEN (SELECT min(day)::timestamptz FROM service_usage)
+         WHEN 'category_extra' THEN (SELECT min(day)::timestamptz FROM category_extra)
          WHEN 'dhcp_leases'    THEN (SELECT min(ends) FROM dhcp_leases)
          WHEN 'device_claims'  THEN (SELECT min(ts)   FROM device_claims)
        END AS oldest

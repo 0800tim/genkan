@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# genkan:summary=The camera hub's stream server: write go2rtc's config from the cameras named for the hub, and start, stop and check it.
+#
+#   genkan-cameras render [--dry-run]   write go2rtc's config (--dry-run prints it, logins masked)
+#   genkan-cameras up                   write the config and start go2rtc
+#   genkan-cameras down                 stop go2rtc
+#   genkan-cameras status               which cameras it serves, and whether each is answering
+#   genkan-cameras logs                 go2rtc's recent log, with every login masked
+#   genkan-cameras barklog              the bark listener's recent log
+#   genkan-cameras add <ip|mac>         put a camera on the hub: its name and login (asked for), then start it
+#   genkan-cameras cloud-setup          set up the cloud copy of recordings (your own R2 bucket)
+#   genkan-cameras cloud-test           send one small encrypted test file to it, and delete it
+#
+# The cameras are the ones a parent named with
+# `genkan iot set <camera> reachable_from_hub yes`, read from the same view
+# (hub_camera_ips) the gateway fills its firewall set from, so this, the page
+# and the firewall cannot disagree. Logins come from secrets.env, keyed by the
+# camera's MAC (GENKAN_CAMERA_<MAC>_USER / _PASS, or GENKAN_CAMERA_USER /
+# _PASS for every camera), and go2rtc's own API password is GENKAN_GO2RTC_PASS.
+# docs/CAMERAS.md, and DECISIONS.md "A camera hub on the host".
+#
+# Logins are never printed: --dry-run, status and logs mask them, raw and
+# URL-encoded, because a failing stream logs the URL it was trying.
+set -uo pipefail
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+ROOT="${GENKAN_ROOT:-$(cd "$HERE/.." && pwd)}"
+SECRETS="${GENKAN_SECRETS:-$ROOT/secrets.env}"
+OUT="${GENKAN_CAMERAS_CONFIG:-/var/lib/genkan/cameras/go2rtc.yaml}"
+COMPOSE="$ROOT/config/cameras/compose.yaml"
+PG_CONTAINER="${PG_CONTAINER:-postgres}"
+DB_NAME="${GENKAN_DB:-kids_network}"
+DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
+API="${GENKAN_GO2RTC_URL:-http://127.0.0.1:1984}"
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
+say(){ echo "genkan-cameras: $*"; }
+
+# One value from secrets.env, read as data: the file is never sourced, so a
+# stray line in it cannot run anything. The environment wins when set, which
+# is how the dashboard's unit (EnvironmentFile=) and the tests pass them.
+secret(){ local k="$1" v="${!1:-}"
+  if [ -z "$v" ] && [ -r "$SECRETS" ]; then
+    v="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$k=" "$SECRETS" | tail -1 | sed -E "s/^[^=]*=//; s/^['\"]//; s/['\"][[:space:]]*\$//")"
+  fi
+  printf '%s' "$v"; }
+# Secrets travel in the environment or on stdin, never as arguments: any user
+# on the box can read another's arguments in /proc/<pid>/cmdline, but not its
+# environment.
+urlenc(){ V="$1" python3 -c 'import os,urllib.parse; print(urllib.parse.quote(os.environ["V"], safe=""), end="")'; }
+
+# Every login this box knows, raw and URL-encoded, so anything printed can be
+# scrubbed of them. Passwords only: a user name is not a secret, and masking
+# "admin" would mangle the very messages that explain what went wrong.
+masks(){ local k v
+  for k in $( { env; [ -r "$SECRETS" ] && cat "$SECRETS"; } | grep -oE '^[[:space:]]*(export[[:space:]]+)?GENKAN_(CAMERA_[A-Z0-9_]*PASS|GO2RTC_PASS)=' | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/=$//' | sort -u); do
+    v="$(secret "$k")"; [ -n "$v" ] || continue
+    printf '%s\n%s\n' "$v" "$(urlenc "$v")"
+  done
+  # The database logins handed to the bark listener.
+  for k in KIDS_BARK_DB_URL KIDS_DB_URL; do
+    v="$(secret "$k")"; v="${v#*://}"; v="${v%%@*}"; v="${v#*:}"
+    [ -n "$v" ] && printf '%s\n' "$v"
+  done; }
+mask(){ python3 -c '
+import sys
+ms = sorted({m for m in open(sys.argv[1]).read().split("\n") if len(m) >= 4}, key=len, reverse=True)
+for line in sys.stdin:
+    for m in ms: line = line.replace(m, "*****")
+    sys.stdout.write(line)' <(masks); }
+
+# The name is a device label or a DHCP hostname, which a device can choose, so
+# it is reduced to letters, digits, _ and - in SQL: a newline in it would
+# otherwise be a second line here, shaped however its author liked.
+cameras(){ psqll "SELECT d.id||' '||h.ip||' '||d.mac::text||' '||regexp_replace(coalesce(d.label, d.hostname, 'camera '||d.id), '[^A-Za-z0-9_-]+', '_', 'g')
+                    FROM hub_camera_ips h JOIN devices d ON host(d.reserved_ip) = h.ip AND d.is_active ORDER BY d.id"; }
+
+render(){ local dry="${1:-}" pass list id ip mac name k u p n=0 skipped=""
+  pass="$(secret GENKAN_GO2RTC_PASS)"
+  if [ -z "$pass" ]; then
+    say "GENKAN_GO2RTC_PASS is not set. Add a line like this to $SECRETS, then run this again:"
+    echo "  GENKAN_GO2RTC_PASS=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)"
+    return 1
+  fi
+  # It goes into go2rtc's YAML as it is, so it may only be characters that
+  # cannot end or bend a quoted string there.
+  if ! [[ "$pass" =~ ^[A-Za-z0-9._~-]{12,}$ ]]; then
+    say "GENKAN_GO2RTC_PASS must be at least 12 letters, digits, '.', '_', '~' or '-'. Replace it with:"
+    echo "  GENKAN_GO2RTC_PASS=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)"
+    return 1
+  fi
+  if ! list="$(cameras 2>&1)"; then say "could not read the cameras from the database: ${list:0:120}"; return 1; fi
+  local body="# Written by bin/genkan-cameras from the database and secrets.env. Do not edit:
+# it is rewritten on every 'genkan-cameras up'. Never commit this file.
+api:
+  listen: \"127.0.0.1:1984\"
+  username: \"genkan\"
+  password: \"$pass\"
+  # Ask for the password from localhost too. Without this go2rtc trusts any
+  # local process, and this box runs other projects' code.
+  local_auth: true
+rtsp:
+  listen: \"\"
+webrtc:
+  listen: \"\"
+srtp:
+  listen: \"\"
+log:
+  level: error
+streams:"
+  while read -r id ip mac name; do
+    [ -n "${id:-}" ] || continue
+    [[ "$id" =~ ^[0-9]+$ && "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || continue
+    k="$(printf '%s' "$mac" | tr -dc '0-9a-fA-F' | tr 'a-f' 'A-F')"
+    u="$(secret "GENKAN_CAMERA_${k}_USER")"; [ -n "$u" ] || u="$(secret GENKAN_CAMERA_USER)"
+    p="$(secret "GENKAN_CAMERA_${k}_PASS")"; [ -n "$p" ] || p="$(secret GENKAN_CAMERA_PASS)"
+    if [ -z "$u" ] || [ -z "$p" ]; then skipped="$skipped ${name//_/ } (GENKAN_CAMERA_${k}_USER/_PASS)"; continue; fi
+    # stream1 is the camera's full picture on Tapo and most ONVIF cameras,
+    # stream2 its smaller one (720p on a Tapo): the page offers both, and the
+    # bark listener uses the small one, which carries the same sound for less.
+    # go2rtc opens each only while somebody is watching or listening.
+    # go2rtc asks for RTSP over TCP, which is the only way the firewall lets
+    # the video come back (RTP over UDP would be the camera calling in).
+    body="$body
+  cam$id: \"rtsp://$(urlenc "$u"):$(urlenc "$p")@$ip:554/stream1\"   # ${name//[^A-Za-z0-9_-]/}, full picture
+  cam${id}_sd: \"rtsp://$(urlenc "$u"):$(urlenc "$p")@$ip:554/stream2\"   # ${name//[^A-Za-z0-9_-]/}, 720p"
+    n=$((n+1))
+  done <<<"$list"
+  [ "$n" = 0 ] && body="$body {}"
+  [ -n "$skipped" ] && say "no login saved, so not served:$skipped"
+  if [ "$dry" = --dry-run ]; then printf '%s\n' "$body" | mask; return 0; fi
+  mkdir -p "$(dirname "$OUT")" || return 1
+  ( umask 077; printf '%s\n' "$body" > "$OUT.tmp" ) && chmod 600 "$OUT.tmp" && mv -f "$OUT.tmp" "$OUT" || { say "could not write $OUT"; return 1; }
+  say "wrote $OUT: $n camera(s)"; }
+
+# The login goes to curl as a config file on stdin (the password is checked
+# above to be letters, digits and . _ ~ -, so it needs no escaping there).
+api(){ printf 'user = "genkan:%s"\n' "$(secret GENKAN_GO2RTC_PASS)" | curl -s --max-time 5 -K - "$API$1"; }
+
+case "${1:-status}" in
+  render) render "${2:-}";;
+  up)     render || exit 1
+          # The bark listener comes up with the hub whenever it has a database
+          # login, so that switching bark alerts on in Camera settings works
+          # within a minute as the page says (it idles while no camera has them
+          # on; it used to start only if one already did, so switching them on
+          # later started nothing). It gets exactly two secrets, passed in the
+          # environment of this one command and nowhere else.
+          # Its own database role, kids_bark, when a parent has given it a
+          # password (KIDS_BARK_DB_URL); the dashboard's login until then.
+          prof=(); bark="$(psqll "SELECT count(*) FROM hub_camera_ips WHERE bark_alerts" 2>/dev/null)"
+          bdb="$(secret KIDS_BARK_DB_URL)"
+          [ "${bark:-0}" -gt 0 ] 2>/dev/null || bark=0
+          if [ -z "$bdb" ]; then bdb="$(secret KIDS_DB_URL)"
+            [ -n "$bdb" ] && say "the bark listener is using the dashboard's database login; give it its own (KIDS_BARK_DB_URL, docs/CAMERAS.md)"; fi
+          if [ -z "$bdb" ]; then say "there is no database login for the bark listener in $SECRETS, so bark alerts cannot work (docs/CAMERAS.md)"
+          else prof=(--profile bark); fi
+          GENKAN_CAMERAS_CONFIG="$OUT" GENKAN_GO2RTC_PASS="$(secret GENKAN_GO2RTC_PASS)" KIDS_DB_URL="$bdb" \
+            docker compose -f "$COMPOSE" "${prof[@]}" up -d --build --force-recreate --remove-orphans 2>&1 | mask
+          say "go2rtc is up on 127.0.0.1:1984. The dashboard's Cameras page uses it."
+          [ ${#prof[@]} -gt 0 ] && say "the bark listener is up ($bark camera(s) with bark alerts on; switching them on for another takes a minute)";;
+  down)   docker compose -f "$COMPOSE" --profile bark down 2>&1 | mask;;
+  barklog) docker logs --tail "${2:-50}" genkan-barkwatch 2>&1 | mask;;
+  logs)   docker logs --tail "${2:-100}" genkan-cameras 2>&1 | mask;;
+  status) if ! docker inspect -f '{{.State.Running}}' genkan-cameras 2>/dev/null | grep -qx true; then
+            say "go2rtc is not running. Start it with: genkan-cameras up"; exit 1; fi
+          j="$(api /api/streams)" || { say "go2rtc is running but its API did not answer"; exit 1; }
+          printf '%s' "$j" | python3 -c '
+import sys, json
+try: d = json.load(sys.stdin)
+except Exception: print("genkan-cameras: go2rtc answered, but not with its stream list (is GENKAN_GO2RTC_PASS right?)"); sys.exit(1)
+if not d: print("genkan-cameras: go2rtc is running and serves no cameras"); sys.exit(0)
+for name, s in sorted(d.items()):
+    prods = (s or {}).get("producers") or []
+    cons = (s or {}).get("consumers") or []
+    print("  %-14s %s, %d watching" % (name, "connected" if any(p.get("medias") for p in prods) else "idle (it connects when someone watches)", len(cons)))
+' | mask;;
+  # The cloud copy of recordings (dashboard/recorder.mjs, docs/CAMERAS.md
+  # "Recording"): a bucket the household owns, an access key that can only
+  # touch that bucket, and an age key pair made here. Only the public half of
+  # the age key goes in secrets.env; the private half is written once to its
+  # own file for the parent to put somewhere safe OFF this box, because a
+  # burglar who takes the box should not take the key with it.
+  # A new camera: the Cameras page lists ones Genkan has seen on the network
+  # with this command beside them. The login is typed here, at the box, never
+  # into a web page, and lands in secrets.env keyed by the camera's MAC, which
+  # the dashboard re-reads when the file changes.
+  add)
+          key="${2:-}"; [ -n "$key" ] || { say "usage: genkan-cameras add <ip|mac>  (the Cameras page lists new cameras with their address)"; exit 2; }
+          [[ "$key" =~ ^[0-9a-fA-F:.]{7,17}$ ]] || { say "give the camera's address (192.168.60.x) or MAC"; exit 2; }
+          [ -t 0 ] || { say "add asks for the camera's login, so run it in a terminal"; exit 1; }
+          GK="${GENKAN_CLI:-$(command -v genkan || echo "$ROOT/bin/genkan")}"   # GENKAN_CLI: test/cameras-test.sh's stand-in
+          row="$(psqll "SELECT d.mac::text||'|'||coalesce(host(d.reserved_ip),'')||'|'||coalesce(d.label,d.hostname,'') FROM devices d
+                        WHERE host(d.reserved_ip)='$key' OR d.mac::text=lower('$key') LIMIT 1")"
+          [ -n "$row" ] || { say "no device here has $key ('genkan devices' lists them)"; exit 1; }
+          IFS='|' read -r mac ip cur <<<"$row"
+          [ -n "$ip" ] || { say "$key has no fixed address yet; run 'genkan reserve' first, then this again"; exit 1; }
+          echo "Adding the camera at $ip ($mac) to the camera hub."
+          echo "Its login is the camera account set in the camera's own app (on a Tapo: Camera settings, Advanced settings, Camera account)."
+          read -r -p "Name [${cur:-Camera}]: " name; name="${name:-${cur:-Camera}}"
+          read -r -p "Camera account user name: " cu
+          read -r -s -p "Camera account password (not shown): " cp; echo
+          [ -n "$cu" ] && [ -n "$cp" ] || { say "both the user name and the password are needed"; exit 1; }
+          K="$(printf '%s' "$mac" | tr -d ':' | tr 'a-f' 'A-F')"
+          cp -p "$SECRETS" "$SECRETS.bak-$(date +%Y%m%d-%H%M%S)"
+          VU="$cu" VP="$cp" python3 - "$SECRETS" "GENKAN_CAMERA_${K}_USER" "GENKAN_CAMERA_${K}_PASS" "$name" <<'PY'
+import sys, re, os
+p, ku, kp, name = sys.argv[1:]
+vu, vp = os.environ["VU"], os.environ["VP"]
+if any(c in v for v in (vu, vp) for c in "\n\r"): sys.exit(1)
+# Single quotes: systemd (the dashboard's EnvironmentFile), this script's
+# secret() and the dashboard's own reader all read them the same way.
+if "'" in vu + vp: sys.exit(3)
+q = lambda v: "'" + v + "'"
+lines = [l for l in open(p).read().splitlines() if not re.match(r"\s*(export\s+)?(%s|%s)=" % (ku, kp), l)]
+lines += ["# Camera login: %s (genkan-cameras add)" % name.replace("\n", " "), "%s=%s" % (ku, q(vu)), "%s=%s" % (kp, q(vp))]
+# A new file beside it, then a rename: a full disk or a kill part way leaves
+# the old secrets.env whole, never an empty one every kids-* unit then reads.
+t = p + ".new"; fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f: f.write("\n".join(lines) + "\n"); f.flush(); os.fsync(f.fileno())
+os.replace(t, p)
+PY
+          case $? in 0) ;; 3) say "a login with a ' in it cannot be stored safely; change the camera account's password in its app and try again"; exit 1;;
+                     *) say "could not save the login; $SECRETS is unchanged"; exit 1;; esac
+          chmod 600 "$SECRETS"
+          "$GK" name "$ip" "$name" >/dev/null || { say "could not name it '$name'"; exit 1; }
+          "$GK" iot set "$ip" reachable_from_hub yes || exit 1
+          say "$name is on the hub. Starting the stream server with it..."
+          sleep 16   # the gateway lets the hub reach it within 15 seconds
+          "$0" up || exit 1
+          say "done: open Cameras in the dashboard. Its alerts and recording are set in Camera settings.";;
+  cloud-setup)
+          [ -t 0 ] || { say "cloud-setup asks questions, so run it in a terminal"; exit 1; }
+          command -v age-keygen >/dev/null || { say "age is not installed (apt install age)"; exit 1; }
+          [ -w "$SECRETS" ] || { say "cannot write $SECRETS"; exit 1; }
+          echo "The cloud copy of camera recordings. You need, from your Cloudflare dashboard:"
+          echo "  an R2 bucket (e.g. genkan-cameras), and an R2 API token with Object Read & Write"
+          echo "  on that bucket only. Its page shows an Access Key ID, a Secret Access Key and the"
+          echo "  S3 endpoint (https://<account id>.r2.cloudflarestorage.com)."
+          echo
+          ep_d="$(secret GENKAN_RECORD_S3_ENDPOINT)"; bk_d="$(secret GENKAN_RECORD_S3_BUCKET)"; id_d="$(secret GENKAN_RECORD_S3_KEY_ID)"
+          read -r -p "S3 endpoint [${ep_d:-none}]: " ep; ep="${ep:-$ep_d}"
+          read -r -p "Bucket [${bk_d:-genkan-cameras}]: " bk; bk="${bk:-${bk_d:-genkan-cameras}}"
+          read -r -p "Access Key ID [${id_d:+keep the saved one}]: " kid; kid="${kid:-$id_d}"
+          read -r -s -p "Secret Access Key (not shown; Enter keeps the saved one): " sec; echo; sec="${sec:-$(secret GENKAN_RECORD_S3_SECRET)}"
+          [[ "$ep" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] || { say "the endpoint should look like https://<account id>.r2.cloudflarestorage.com"; exit 1; }
+          [[ "$bk" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || { say "that is not a bucket name"; exit 1; }
+          [[ "$kid" =~ ^[A-Za-z0-9]{8,128}$ ]] && [[ "$sec" =~ ^[A-Za-z0-9/+=_-]{16,256}$ ]] || { say "the access key or secret does not look right"; exit 1; }
+          rcp="$(secret GENKAN_RECORD_AGE_RECIPIENT)"; keyf="${GENKAN_RECORD_KEY_FILE:-$HOME/.config/genkan/recordings-key.txt}"
+          if [ -z "$rcp" ]; then
+            install -d -m 700 "$(dirname "$keyf")"
+            [ -e "$keyf" ] || (umask 077; age-keygen -o "$keyf" 2>/dev/null)
+            rcp="$(grep -o 'age1[0-9a-z]*' "$keyf" | head -1)"
+          fi
+          cp -p "$SECRETS" "$SECRETS.bak-$(date +%Y%m%d-%H%M%S)"
+          SEC="$sec" python3 - "$SECRETS" "${ep%/}" "$bk" "$kid" "$rcp" <<'PY'
+import sys, re, os
+p, ep, bk, kid, rcp = sys.argv[1:]
+sec = os.environ["SEC"]
+want = {"GENKAN_RECORD_S3_ENDPOINT": ep, "GENKAN_RECORD_S3_BUCKET": bk, "GENKAN_RECORD_S3_KEY_ID": kid,
+        "GENKAN_RECORD_S3_SECRET": sec, "GENKAN_RECORD_AGE_RECIPIENT": rcp}
+lines = open(p).read().splitlines()
+out = [l for l in lines if not re.match(r"\s*(export\s+)?(%s)=" % "|".join(want), l)]
+out.append("# The cloud copy of camera recordings (genkan-cameras cloud-setup, docs/CAMERAS.md)")
+out += ["%s=%s" % kv for kv in want.items()]
+t = p + ".new"; fd = os.open(t, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f: f.write("\n".join(out) + "\n"); f.flush(); os.fsync(f.fileno())
+os.replace(t, p)
+PY
+          [ $? -eq 0 ] || { say "could not save the settings; $SECRETS is unchanged"; exit 1; }
+          chmod 600 "$SECRETS"
+          say "saved to $SECRETS (the old one is backed up beside it)"
+          if [ -e "$keyf" ]; then
+            echo
+            echo "IMPORTANT: the key that opens the cloud copies is in $keyf"
+            echo "Copy it into your password manager now (cat $keyf). Keep it off this box:"
+            echo "without it, nobody, you included, can watch the cloud copies."
+            echo
+          fi
+          "$0" cloud-test || exit 1
+          say "restart the dashboard to start using it, then switch on the cloud copy per camera in Camera settings";;
+  cloud-test)
+          ep="$(secret GENKAN_RECORD_S3_ENDPOINT)"; [ -n "$ep" ] || { say "no cloud store is set up (genkan-cameras cloud-setup)"; exit 1; }
+          GENKAN_RECORD_S3_ENDPOINT="$ep" GENKAN_RECORD_S3_BUCKET="$(secret GENKAN_RECORD_S3_BUCKET)" GENKAN_RECORD_S3_KEY_ID="$(secret GENKAN_RECORD_S3_KEY_ID)" \
+          GENKAN_RECORD_S3_SECRET="$(secret GENKAN_RECORD_S3_SECRET)" GENKAN_RECORD_AGE_RECIPIENT="$(secret GENKAN_RECORD_AGE_RECIPIENT)" \
+          node --input-type=module -e '
+import { s3Put, s3Delete, cloudReady } from "'"$ROOT"'/dashboard/recorder.mjs";
+if (!cloudReady()) { console.log("genkan-cameras: the cloud settings are incomplete (endpoint, bucket, key, secret and the age recipient)"); process.exit(1); }
+const k = "genkan/cloud-test-" + Date.now() + ".txt";
+try { await s3Put(k, Buffer.from("Genkan cloud test. Safe to delete.")); await s3Delete(k); console.log("genkan-cameras: the cloud store works: a test file went up and was deleted again"); }
+catch (e) { console.log("genkan-cameras: the cloud store did not take the test file: " + e.message + " (check the endpoint, bucket and that the token can write to that bucket)"); process.exit(1); }';;
+  *) sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2;;
+esac

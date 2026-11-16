@@ -87,7 +87,13 @@ export const LIVE_CSS = `
 
 /* ---- the strip on Home ---- */
 .lvstrip{display:flex;align-items:center;gap:14px;text-decoration:none;color:inherit}
-.lvstrip .lvsfig{flex:none;min-width:118px}
+.lvstrip .lvsfig{flex:none;min-width:118px;max-width:42%}
+/* When the gateway cannot be read, the reason is whatever docker said, up to
+   140 characters with no spaces in a container name. It wraps, stops at two
+   lines and keeps the rest in the tooltip, because on 2026-10-20 it pushed
+   Home to 864 px wide on a 390 px phone. */
+.lvstrip #lvstate{overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;
+  -webkit-line-clamp:2;line-clamp:2;overflow:hidden}
 .lvstrip .lvsfig b{font-size:27px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .lvstrip .lvsfig i{font-style:normal;font-size:12px;color:var(--ink-2);margin-left:3px}
 .lvstrip .lvsfig span{display:block;font-size:11px;color:var(--ink-muted);text-transform:uppercase;letter-spacing:.08em}
@@ -350,7 +356,7 @@ function render(tk){
   if(elPeak)elPeak.textContent=rateStr(peakSeen);
   if(elScope)elScope.textContent=scopeName();
   if(elHero)elHero.classList.toggle('stale',!!tk.stale);
-  if(elState)elState.textContent=tk.stale?(tk.why||'holding last reading'):'live · '+new Date(tk.t).toLocaleTimeString('en-NZ');
+  if(elState){elState.textContent=tk.stale?(tk.why||'holding last reading'):'live · '+new Date(tk.t).toLocaleTimeString('en-NZ');elState.title=elState.textContent;}
   if(elLed){elLed.className='lvled '+(tk.stale?'warn':connected?'on':'');}
   if(elCap)elCap.firstChild&&(elCap.firstChild.nodeValue=filtered()?'across '+scopeName()+' right now. ':'across the whole house right now. ');
   talkers(tk);

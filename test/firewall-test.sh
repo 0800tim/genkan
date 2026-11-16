@@ -131,6 +131,25 @@ check(){ # check <description> <want: yes|no> <host> <port>
   if [ "$got" = "$want" ]; then pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "$1"
   else fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s (wanted %s, got %s)\n' "$1" "$want" "$got"; fi; }
 
+# HOW a connection fails, not just whether. `check ... no` passes just as
+# happily on a silent drop as on an instant refusal, and the difference is the
+# whole user experience: a refusal fails in milliseconds, silence makes the
+# client retransmit for about two minutes. On 2026-09-05 a blocked child's
+# every name resolved to the gateway, HTTPS to it fell through to the final
+# drop, and the portal took MINUTES to open on a device with nothing else to
+# do. Nothing in this suite could see it, because "unreachable" was all it
+# asked. This asks how long the no took.
+refused(){ # refused <description> <host> <port>: must fail, and fail FAST
+  local t0 t1 ms
+  t0=$(date +%s%N)
+  $KID timeout 5 bash -c "exec 3<>/dev/tcp/$2/$3" >/dev/null 2>&1 && {
+    fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s (it CONNECTED; it was supposed to be refused)\n' "$1"; return; }
+  t1=$(date +%s%N); ms=$(( (t1 - t0) / 1000000 ))
+  # A reset comes back in single-digit milliseconds on a local wire. A silent
+  # drop cannot answer at all, so it can only ever hit the timeout.
+  if [ "$ms" -lt 1000 ]; then pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s (refused in %sms)\n' "$1" "$ms"
+  else fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s (took %sms: that is SILENCE, not a refusal)\n' "$1" "$ms"; fi; }
+
 elem(){ # elem <description> <set> <address>: is the address in the nft set?
   if $GW $NFT list set inet kids "$2" 2>/dev/null | grep -q "$3"; then pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "$1"
   else fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s (%s not in @%s)\n' "$1" "$3" "$2"; fi; }
@@ -191,6 +210,12 @@ blockkid
 check "loses the internet on :443"                   no  203.0.113.2 443
 check "STILL reaches DNS (or the portal cannot name)" yes 192.168.60.1 53
 check "STILL reaches the captive portal on :80"      yes 192.168.60.1 80
+# The other half of the captive portal, and the one that was missing. A cut-off
+# device has every name pointed at the gateway, so the browser tries HTTPS
+# there constantly. We cannot serve a certificate for someone else's domain, so
+# the only honest answer is an immediate no. Silence here is what made the
+# portal unusable for the child it exists to serve.
+refused "and is REFUSED on :443, not left hanging"       192.168.60.1 443
 check "still cannot reach the main house LAN"        no  192.168.1.10 80
 check "still cannot reach the admin dashboard"       no  192.168.60.1 8899
 banner "gets the captive portal, not the real site, on :80" GATEWAY 203.0.113.2 80
@@ -322,6 +347,247 @@ check "and the safety net still wins over the restriction" yes 203.0.113.2 443
 unallow
 $GW $NFT delete element inet kids kids_unclaimed { 192.168.60.50 }
 check "claiming it gives the internet straight back"       yes 203.0.113.2 443
+
+echo
+echo "Metering counts video coming down, not only what goes up"
+# A video is megabytes arriving and a trickle of acknowledgements leaving. The
+# counter used to see only the trickle, so the video budget charged a fraction
+# of what was watched. Every byte pulled from a video address must now land on
+# the device's counter.
+$GW $NFT add element inet kids video_ips "{ 203.0.113.2 }"
+$GW $NFT flush set inet kids video_dev
+kbs=$(rate 203.0.113.2 8080 2); kbs=${kbs:-0}
+got=$($GW $NFT -j list set inet kids video_dev | python3 -c "
+import json,sys
+for b in json.load(sys.stdin)['nftables']:
+  s=b.get('set')
+  if s:
+    for e in s.get('elem',[]) or []:
+      el=e.get('elem',e)
+      if isinstance(el,dict) and el.get('val')=='192.168.60.50': print(el['counter']['bytes'])")
+got=${got:-0}; pulled=$(( kbs * 2 * 1024 ))
+if [ "$pulled" -gt 0 ] && [ "$got" -ge $(( pulled * 9 / 10 )) ]; then
+  pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "a video pulled down is counted ($((got/1048576)) MB counted, about $((pulled/1048576)) MB pulled)"
+else
+  fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "video download not counted (counter $got bytes, pulled about $pulled)"
+fi
+$GW $NFT flush set inet kids video_ips; $GW $NFT flush set inet kids video_dev
+
+echo
+echo "The camera hub: RTSP and ONVIF from the host to a named camera, nothing else in"
+WORKDIR_UDP=$(mktemp); chmod 666 "$WORKDIR_UDP"
+# The far side stands in for everything beyond the uplink. 172.18.0.1 plays
+# the host (the hub), 172.18.0.2 another container on the same bridge, and
+# 192.168.1.10 the house LAN. On the island, .50 is the named camera and .51 a
+# device nobody named. Each TCP listener answers CAM; the UDP one on 5000
+# writes down anything that arrives, because a datagram needs no reply to land.
+$NET ip addr add 172.18.0.1/32 dev n-eth0; $NET ip addr add 172.18.0.2/32 dev n-eth0
+$GW  ip route add 172.18.0.1/32 dev wan0;  $GW  ip route add 172.18.0.2/32 dev wan0
+$KID ip addr add 192.168.60.51/24 dev k-eth0
+$KID python3 -c "
+import socket,threading
+def serve(p):
+    s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    s.bind(('0.0.0.0',p)); s.listen(8)
+    while True:
+        c,a=s.accept(); c.sendall(b'CAM'); c.close()
+        if p == 554: open('$WORKDIR_UDP.peer','a').write(a[0]+'\\n')
+for p in (554,2020,22): threading.Thread(target=serve,args=(p,),daemon=True).start()
+def udp():
+    u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.bind(('0.0.0.0',5000))
+    while True:
+        d,a=u.recvfrom(64); open('$WORKDIR_UDP','a').write(a[0]+'\\n')
+threading.Thread(target=udp,daemon=True).start()
+import time; time.sleep(600)" >/dev/null 2>&1 &
+pids="$pids $!"
+sleep 1
+dgram(){ $NET python3 -c "
+import socket,sys
+u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); u.bind((sys.argv[1],0)); u.sendto(b'x',(sys.argv[2],5000))" "$1" "$2" 2>/dev/null; sleep 0.5; }
+# from <source address> <island address> <port>: who answered, if anyone
+from(){ $NET timeout 4 python3 -c "
+import socket,sys
+s=socket.socket(); s.settimeout(2); s.bind((sys.argv[1],0)); s.connect((sys.argv[2],int(sys.argv[3])))
+print(s.recv(8).decode())" "$1" "$2" "$3" 2>/dev/null; }
+into(){ # into <description> <wanted banner or nothing> <src> <dst> <port>
+  local got; got=$(from "$3" "$4" "$5")
+  if [ "$got" = "$2" ]; then pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "$1"
+  else fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s (wanted %s, got %s)\n' "$1" "${2:-nothing}" "${got:-nothing}"; fi; }
+into "with no hub configured, the host cannot open RTSP to the camera"  ""    172.18.0.1 192.168.60.50 554
+into "the house LAN cannot start a conversation into the island"       ""    192.168.1.10 192.168.60.50 22
+dgram 192.168.1.10 192.168.60.51; dgram 172.18.0.2 192.168.60.51
+[ ! -s "$WORKDIR_UDP" ] && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "not even a one-way datagram from private space lands on the island"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "datagrams from private space reached the island: $(tr '\n' ' ' < "$WORKDIR_UDP")"; }
+$GW $NFT add element inet kids hub_src  "{ 172.18.0.1 }"
+$GW $NFT add element inet kids hub_cams "{ 192.168.60.50 }"
+into "the hub reaches the named camera's RTSP (554), and the reply comes back" CAM 172.18.0.1 192.168.60.50 554
+into "the hub reaches the named camera's ONVIF (2020)"                       CAM 172.18.0.1 192.168.60.50 2020
+# A Tapo ignores a caller from outside its own subnet, so the camera must see
+# the gateway's island address, never the host's.
+[ "$(sort -u "$WORKDIR_UDP.peer" 2>/dev/null | tr '\n' ' ')" = "192.168.60.1 " ] \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "the camera sees the hub's connection come from the gateway's own address"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "the camera saw: $(tr '\n' ' ' < "$WORKDIR_UDP.peer" 2>/dev/null)"; }
+into "the hub cannot reach any other port on the camera (22)"                ""  172.18.0.1 192.168.60.50 22
+into "the hub cannot reach a device nobody named (.51:554)"                   ""  172.18.0.1 192.168.60.51 554
+into "another container on the bridge cannot reach the camera's RTSP"        ""  172.18.0.2 192.168.60.50 554
+into "the house LAN still cannot reach the camera's RTSP"                    ""  192.168.1.10 192.168.60.50 554
+check "the camera cannot start a conversation to the hub's address"          no  172.18.0.1 443
+check "the camera still reaches the internet"                                 yes 203.0.113.2 443
+seen=$($GW $NFT -j list set inet kids hub_seen 2>/dev/null | python3 -c '
+import sys, json
+n = 0
+for blk in json.load(sys.stdin).get("nftables", []):
+    for e in (blk.get("set") or {}).get("elem", []) or []:
+        el = e.get("elem", e) if isinstance(e, dict) else e
+        if isinstance(el, dict) and el.get("val") == "192.168.60.50": n = (el.get("counter") or {}).get("packets", 0)
+print(n)' 2>/dev/null)
+[ "${seen:-0}" -ge 2 ] && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "every hub connection is counted against the camera ($seen)"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "hub connections not counted (hub_seen says ${seen:-nothing})"; }
+# The camera watch. By now the bridge container and the house LAN have both
+# reached for the camera, the hub has tried port 22, and the camera has tried
+# the hub's address and the internet. Each is written down, and the gateway's
+# own camera_watch (run here from entrypoint.sh, with alert() printing instead
+# of writing to a database) says so once, not every pass.
+tuples(){ $GW $NFT -j list set inet kids "$1" 2>/dev/null | python3 -c '
+import sys, json
+for blk in json.load(sys.stdin).get("nftables", []):
+    for e in (blk.get("set") or {}).get("elem", []) or []:
+        el = e.get("elem", e) if isinstance(e, dict) else e
+        if isinstance(el, dict) and isinstance(el.get("val"), dict): print(*el["val"]["concat"])' 2>/dev/null; }
+watched(){ # watched <description> <set> <line>
+  if tuples "$2" | grep -qxF "$3"; then pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "$1"
+  else fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s (%s holds: %s)\n' "$1" "$2" "$(tuples "$2" | tr '\n' ';')"; fi; }
+watched "the bridge container reaching for the camera is written down" cam_probe "172.18.0.2 192.168.60.50 554"
+watched "the house LAN reaching for the camera is written down"        cam_probe "192.168.1.10 192.168.60.50 554"
+watched "the hub on a port it may not use is written down"            cam_probe "172.18.0.1 192.168.60.50 22"
+watched "the camera reaching for the hub's address is written down"   cam_inward "192.168.60.50 172.18.0.1 443"
+watched "where the camera talks out to is written down"               cam_out "192.168.60.50 203.0.113.2 443"
+tuples cam_probe | grep -q ' 554$' && tuples cam_probe | grep -qE '^172\.18\.0\.1 [^ ]+ (554|2020)$' \
+  && { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "the hub's own allowed RTSP was recorded as a probe"; } \
+  || { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "the hub's own RTSP and ONVIF are not recorded as probes"; }
+CAMSEEN=$(mktemp); FNS=$(sed -n '/^pin_hub_neighbours(){/,/^# end of the camera watch/p' "$R/gateway/entrypoint.sh")
+watchrun(){ $GW env CAM_ALERTED="$CAMSEEN" bash -c "alert(){ echo \"ALERT \$1 \$3: \$2\"; }; log(){ :; }; $FNS
+camera_watch" 2>&1; }
+# Four things to say (the bridge container, the house LAN, the hub on a
+# forbidden port, the camera reaching in), all in one pass here.
+w1=$(CAM_ALERTS_PER_PASS=10 watchrun); w2=$(watchrun)
+# The same pass with a database that knows the camera's name: every alert
+# says which camera, by the name a parent gave it, with its address.
+wn=$($GW env CAM_ALERTED="$(mktemp)" CAM_ALERTS_PER_PASS=10 bash -c "alert(){ echo \"ALERT \$1 \$3: \$2\"; }; log(){ :; }; psql(){ echo 'Puppy cam'; }; timeout(){ shift; \"\$@\"; }; $FNS
+camera_watch" 2>&1)
+printf '%s\n' "$wn" | grep -q 'Camera watch: 192.168.1.10 tried to connect to the Puppy cam (192.168.60.50) on port 554' \
+  && printf '%s\n' "$wn" | grep -q 'Camera watch: the Puppy cam (192.168.60.50) (or something using its address)' \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "camera alerts name the camera as the parent named it, with its address"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "camera alerts do not name the camera: $(printf '%s' "$wn" | head -c 300)"; }
+printf '%s\n' "$w1" | grep -q 'ALERT urgent camera: Camera watch: 192.168.1.10 tried to connect to camera 192.168.60.50 on port 554' \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "the gateway raises an urgent camera alert naming the house LAN address"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "no alert for the house LAN probe: $(printf '%s' "$w1" | head -c 300)"; }
+printf '%s\n' "$w1" | grep -q 'ALERT urgent camera: Camera watch: camera 192.168.60.50 (or something using its address) tried to start a connection to 172.18.0.1 on port 443' \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "and an urgent one when the camera reaches inward"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "no alert for the camera reaching inward"; }
+printf '%s\n' "$w1" | grep -q 'ALERT warn camera: Camera watch: this machine (the camera hub.s address, 172.18.0.1) tried camera 192.168.60.50 on port 22' \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "the hub on a forbidden port is a warning, not an alarm"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "hub forbidden port alert: $(printf '%s' "$w1" | grep 'port 22' | head -c 200)"; }
+[ -z "$w2" ] && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "and the next pass says nothing it has said today"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "the second pass repeated: $(printf '%s' "$w2" | head -c 200)"; }
+# Once a day means 24 hours from when it was said, not until midnight: the sets
+# keep an entry a day from its last packet, so a date in the key used to say
+# everything still in them a second time at UTC midnight.
+w2b=$($GW env CAM_ALERTED="$CAMSEEN" CAM_NOW=$(( $(date +%s) + 13*3600 )) CAM_ALERTS_PER_PASS=10 bash -c "alert(){ echo \"ALERT \$1 \$3: \$2\"; }; log(){ :; }; $FNS
+camera_watch" 2>&1)
+w2c=$($GW env CAM_ALERTED="$CAMSEEN" CAM_NOW=$(( $(date +%s) + 25*3600 )) CAM_ALERTS_PER_PASS=10 bash -c "alert(){ echo \"ALERT \$1 \$3: \$2\"; }; log(){ :; }; $FNS
+camera_watch" 2>&1)
+[ -z "$w2b" ] && [ "$(printf '%s\n' "$w2c" | grep -c '^ALERT')" -ge 4 ] \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "13 hours later (past midnight) it is still quiet; 25 hours later, still going on, it is said again"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "the day: 13h '$(printf '%s' "$w2b" | head -c 120)' / 25h $(printf '%s\n' "$w2c" | grep -c '^ALERT') alerts"; }
+# An alert the database did not take is not marked as said: the next pass
+# tries it again.
+DBDOWN=$(mktemp)
+w2d=$($GW env CAM_ALERTED="$DBDOWN" CAM_ALERTS_PER_PASS=10 bash -c "alert(){ echo \"ALERT \$1 \$3: \$2\"; ALERT_RC=1; }; log(){ :; }; $FNS
+camera_watch" 2>&1)
+w2e=$($GW env CAM_ALERTED="$DBDOWN" CAM_ALERTS_PER_PASS=10 bash -c "alert(){ echo \"ALERT \$1 \$3: \$2\"; }; log(){ :; }; $FNS
+camera_watch" 2>&1); rm -f "$DBDOWN"
+[ "$(printf '%s\n' "$w2d" | grep -c '^ALERT')" -ge 1 ] && [ "$(printf '%s\n' "$w2e" | grep -c '^ALERT')" = "$(printf '%s\n' "$w2d" | grep -c '^ALERT')" ] \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "an alert the database refused is tried again next pass, not lost"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "refused alerts: $(printf '%s\n' "$w2d" | grep -c '^ALERT') then $(printf '%s\n' "$w2e" | grep -c '^ALERT')"; }
+# The camera's own app reaching for a phone on the house wifi (small UDP to a
+# high port, what the Tapo app does) is recorded apart and not alerted; UDP to
+# a low service port still is.
+: > "$CAMSEEN"; $GW $NFT flush set inet kids cam_inward; $GW $NFT flush set inet kids cam_probe
+$KID python3 -c "
+import socket
+u=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+u.sendto(b'x',('192.168.1.10',52591)); u.sendto(b'x',('192.168.1.10',161))" 2>/dev/null; sleep 0.5
+watched "the camera's UDP to a phone's high port is recorded as an app's direct attempt" cam_p2p "192.168.60.50 192.168.1.10 52591"
+watched "its UDP to a low service port is recorded as reaching inward" cam_inward "192.168.60.50 192.168.1.10 161"
+w4=$(CAM_ALERTS_PER_PASS=10 watchrun)
+case "$w4" in *"52591"*) fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "the app's direct attempt raised an alert";;
+  *"on port 161"*) pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "only the low-port knock is alerted, not the app's direct attempt";;
+  *) fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "p2p/inward alerts: $(printf '%s' "$w4" | head -c 200)";; esac
+# TCP to that same phone is still the camera knocking, and still alerted.
+: > "$CAMSEEN"; $GW $NFT flush set inet kids cam_inward
+echo "add element inet kids cam_inward { 192.168.60.50 . 192.168.1.10 . 8080 }" | $GW $NFT -f -
+case "$(CAM_ALERTS_PER_PASS=10 watchrun)" in *"tried to start a connection to 192.168.1.10 on port 8080"*) pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "TCP from the camera to that same phone is still alerted";;
+  *) fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "TCP to the phone was not alerted";; esac
+# The app's direct attempt reaches one or two machines. High-port UDP to five
+# different ones is a scan dressed as it: one alert, naming how many.
+: > "$CAMSEEN"; $GW $NFT flush set inet kids cam_inward; $GW $NFT flush set inet kids cam_p2p
+for h in 11 12 13; do echo "add element inet kids cam_p2p { 192.168.60.50 . 192.168.1.$h . 5${h}00 }"; done | $GW $NFT -f -
+echo "add element inet kids cam_p2p { 192.168.60.50 . 192.168.1.11 . 51200 }" | $GW $NFT -f -
+w5=$(CAM_ALERTS_PER_PASS=10 watchrun)
+[ -z "$w5" ] && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "three machines (one on two ports) by high-port UDP: no alert"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "three p2p peers alerted: $(printf '%s' "$w5" | head -c 200)"; }
+for h in 14 15; do echo "add element inet kids cam_p2p { 192.168.60.50 . 192.168.1.$h . 5${h}00 }"; done | $GW $NFT -f -
+w6=$(CAM_ALERTS_PER_PASS=10 watchrun); w7=$(CAM_ALERTS_PER_PASS=10 watchrun)
+[ "$(printf '%s\n' "$w6" | grep -c '^ALERT')" = 1 ] && printf '%s' "$w6" | grep -q 'ALERT urgent camera: Camera watch: camera 192.168.60.50 (or something using its address) sent UDP to 5 different machines' && [ -z "$w7" ] \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "five different machines: one urgent alert counting them, said once"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "p2p scan: $(printf '%s' "$w6" | head -c 200) / again: $(printf '%s' "$w7" | head -c 80) / set: $(tuples cam_p2p | tr '\n' ';')"; }
+$GW $NFT flush set inet kids cam_p2p
+# One machine, many ports: the app uses a handful a day; a sweep of one
+# machine's high ports is a scan, even though it is one "peer".
+: > "$CAMSEEN"
+for p in $(seq 50000 50029); do echo "add element inet kids cam_p2p { 192.168.60.50 . 192.168.1.20 . $p }"; done | $GW $NFT -f -
+w8=$(CAM_ALERTS_PER_PASS=10 watchrun)
+for p in $(seq 50030 50099); do echo "add element inet kids cam_p2p { 192.168.60.50 . 192.168.1.20 . $p }"; done | $GW $NFT -f -
+w9=$(CAM_ALERTS_PER_PASS=10 watchrun)
+[ -z "$w8" ] && [ "$(printf '%s\n' "$w9" | grep -c '^ALERT')" = 1 ] && printf '%s' "$w9" | grep -q 'sent UDP to 100 different ports on 192.168.1.20' \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "30 ports on one machine is quiet; 100 is one urgent alert, a scan of that machine"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "port sweep: 30 '$(printf '%s' "$w8" | head -c 100)' / 100 '$(printf '%s' "$w9" | head -c 160)'"; }
+$GW $NFT flush set inet kids cam_p2p
+
+# A child takes the camera's address and scans the house network: three
+# hundred tuples. One alert for it, not three hundred, and the pass is quick.
+: > "$CAMSEEN"; $GW $NFT flush set inet kids cam_inward; $GW $NFT flush set inet kids cam_probe
+for p in $(seq 1000 1299); do echo "add element inet kids cam_inward { 192.168.60.50 . 172.18.0.9 . $p }"; done | $GW $NFT -f -
+t0=$(date +%s%N); w3=$(CAM_ALERTS_PER_PASS=3 watchrun); ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+n3=$(printf '%s\n' "$w3" | grep -c '^ALERT')
+[ "$n3" = 1 ] && printf '%s' "$w3" | grep -q '300 places inside your own networks' \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "a scan from the camera's address is one alert counting 300 places, not 300 alerts (${ms} ms)"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "scan: $n3 alerts: $(printf '%s' "$w3" | head -c 200)"; }
+# And the per-pass cap: three new sources at once, a budget of two.
+: > "$CAMSEEN"; $GW $NFT flush set inet kids cam_inward; $GW $NFT flush set inet kids cam_probe
+for s in 21 22 23; do echo "add element inet kids cam_probe { 192.168.1.$s . 192.168.60.50 . 554 }"; done | $GW $NFT -f -
+a=$(CAM_ALERTS_PER_PASS=2 watchrun | grep -c '^ALERT'); b=$(CAM_ALERTS_PER_PASS=2 watchrun | grep -c '^ALERT'); c=$(CAM_ALERTS_PER_PASS=2 watchrun | grep -c '^ALERT')
+[ "$a$b$c" = 210 ] && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "at most the budget a pass; the rest wait their turn and nothing repeats"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "per-pass budget: $a then $b then $c alerts"; }
+# Pinning: a hub camera's address is tied to its MAC; one that stops being a
+# hub camera is let go.
+KMAC=$($KID cat /sys/class/net/k-eth0/address); PINS=$(mktemp)
+$GW env HUB_PINS="$PINS" bash -c "log(){ :; }; $FNS
+pin_hub_neighbours <<<'192.168.60.50 $KMAC'"
+$GW ip neigh show 192.168.60.50 dev kids0 | grep -q "lladdr $KMAC PERMANENT" \
+  && { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "the camera's address is pinned to its own MAC"; } \
+  || { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "pin: $($GW ip neigh show 192.168.60.50 dev kids0)"; }
+$GW env HUB_PINS="$PINS" bash -c "log(){ :; }; $FNS
+pin_hub_neighbours <<<''"
+$GW ip neigh show 192.168.60.50 dev kids0 | grep -q PERMANENT \
+  && { fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "a camera no longer named stayed pinned"; } \
+  || { pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "and unpinned when it is no longer a hub camera"; }
+rm -f "$CAMSEEN" "$PINS"
+$GW $NFT flush set inet kids hub_cams
+into "un-naming the camera closes it again" "" 172.18.0.1 192.168.60.50 554
+$GW $NFT flush set inet kids hub_src
+rm -f "$WORKDIR_UDP" "$WORKDIR_UDP.peer"
 
 echo
 printf 'passed %d, failed %d\n' "$pass" "$fail"

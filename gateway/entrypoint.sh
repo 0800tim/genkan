@@ -26,7 +26,10 @@ log(){ echo "[gateway] $(date -u +%FT%TZ) $*"; }
 
 # Alerts land in the same alerts table the dashboard and voice agent read.
 # Non-fatal by design: the firewall must not depend on the database being up.
-alert(){ local sev="$1" detail="$2" ack=false
+alert(){ local sev="$1" detail="$2" ack=false cat="${3:-gateway}"
+  # The category picks the words on a parent's lock screen (notify_wording),
+  # so it is one of a fixed few, never free text.
+  case "$cat" in gateway|camera) ;; *) cat=gateway;; esac
   # Severity is interpolated into SQL, so it is one of three words or nothing.
   # The detail beside it is quote-doubled below; it can carry a tcpdump line or
   # a device label, so it is the one that has always needed the care.
@@ -36,8 +39,11 @@ alert(){ local sev="$1" detail="$2" ack=false
   # history but must not sit in a parent's alert queue. Anything worse than
   # info arrives unacknowledged and demands attention.
   [ "$sev" = info ] && ack=true
-  [ -n "$DB" ] && timeout 5 psql "$DB" -qc \
-    "INSERT INTO alerts(severity,category,detail,acknowledged) VALUES('$sev','gateway','$(echo "$detail" | sed "s/'/''/g")',$ack)" 2>/dev/null
+  # ALERT_RC says whether it reached the database, for a caller that must not
+  # mark an alert as said until it is (the camera watch). Always returns 0.
+  ALERT_RC=0
+  [ -n "$DB" ] && { timeout 5 psql "$DB" -qc \
+    "INSERT INTO alerts(severity,category,detail,acknowledged) VALUES('$sev','$cat','$(echo "$detail" | sed "s/'/''/g")',$ack)" 2>/dev/null || ALERT_RC=1; }
   return 0; }
 
 # Segment guard: refuse to become a gateway on a wire that is already someone
@@ -247,8 +253,180 @@ sync_state(){
   reconcile_set social_ips "SELECT host(ip) FROM category_ips
      WHERE category='social' AND seen > now() - interval '24 hours'"
 
+  sync_hub
   apply_slow_rate
 }
+
+# The camera hub (DECISIONS.md, "A camera hub on the host", 2026-11-16). Two
+# sets, and kids.nft's rules match nothing while either is empty.
+#   hub_src   the host's end of our uplink: the next hop of our own default
+#             route. Read every pass rather than typed into config, because
+#             Docker picks the bridge, and refused outright if the route goes
+#             out of kids0, which would make an island address the "host".
+#   hub_cams  the cameras a parent has marked reachable_from_hub. Through
+#             reconcile_set, so a failed query (a database that has not been
+#             given the view yet) leaves the set as it was: empty on a box
+#             that never had a hub, which is the safe way to be wrong.
+sync_hub(){
+  local route src=""
+  route="$(ip -4 route show default 2>/dev/null | head -1)"
+  case "$route" in
+    *" dev kids0"*) log "camera hub: the default route goes out of kids0; no hub source" ;;
+    *" via "*) src="$(printf '%s\n' "$route" | awk '{for (i=1;i<NF;i++) if ($i=="via") {print $(i+1); exit}}')" ;;
+  esac
+  EXTRA_IPS="$src" reconcile_set hub_src "SELECT NULL::text WHERE false"
+  reconcile_set hub_cams "SELECT ip FROM hub_camera_ips"
+  local pins
+  if pins="$(timeout 10 psql "$DB" -tAc "SELECT ip||' '||mac FROM hub_camera_ips" 2>/dev/null)"; then
+    pin_hub_neighbours <<<"$pins"
+  fi
+  # The record of use: every new hub connection since the last pass, per
+  # camera, as a line in this container's log (docker logs genkan-gw). The
+  # counts live in @hub_seen; the last ones seen are kept in /tmp, so a
+  # firewall reload (which zeroes the set) just starts the count again.
+  local now
+  now="$(nft -j list set inet kids hub_seen 2>/dev/null | python3 -c '
+import sys, json
+try: d = json.load(sys.stdin)
+except Exception: sys.exit(0)
+for blk in d.get("nftables", []):
+    for e in (blk.get("set") or {}).get("elem", []) or []:
+        el = e.get("elem", e) if isinstance(e, dict) else e
+        if isinstance(el, dict):
+            print(el.get("val"), (el.get("counter") or {}).get("packets", 0))
+' 2>/dev/null)"
+  printf '%s\n' "$now" | while read -r ip n; do
+    [ -n "$ip" ] || continue
+    local was; was="$(awk -v ip="$ip" '$1==ip {print $2}' /tmp/hub_seen.prev 2>/dev/null)"
+    [ "${was:-0}" -le "$n" ] 2>/dev/null || was=0
+    [ "$n" -gt "${was:-0}" ] && log "camera hub: $((n - ${was:-0})) new connection(s) to $ip (RTSP/ONVIF)"
+  done
+  printf '%s\n' "$now" > /tmp/hub_seen.prev
+  # Beside the reconcile loop, never in it: a slow database must not delay the
+  # next bedtime. One at a time: a pass that is still going is left to finish.
+  if [ -z "${CAMWATCH_PID:-}" ] || ! kill -0 "$CAMWATCH_PID" 2>/dev/null; then
+    camera_watch & CAMWATCH_PID=$!
+  fi
+}
+
+# Pin each hub camera's address to its own MAC on kids0 (nud permanent), and
+# unpin an address that is no longer a hub camera. Without it, a device that
+# takes a camera's address (the camera off, or a forged ARP reply) is sent the
+# hub's RTSP and ONVIF connections, login attempt and all. The MAC is the one
+# in the devices row, which is how Genkan knows the camera in the first place.
+# Reads "ip mac" lines; remembers what it pinned in HUB_PINS.
+pin_hub_neighbours(){
+  local pins="${HUB_PINS:-/tmp/hub_pins}" ip mac want=""
+  touch "$pins"
+  while read -r ip mac; do
+    [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && "$mac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] || continue
+    want="$want $ip"
+    case "$(ip neigh show "$ip" dev kids0 2>/dev/null)" in *"lladdr $mac PERMANENT"*) ;;
+      *) ip neigh replace "$ip" lladdr "$mac" dev kids0 nud permanent 2>/dev/null && log "camera hub: pinned $ip to $mac";; esac
+  done
+  for ip in $(cat "$pins"); do
+    case " $want " in *" $ip "*) ;; *) ip neigh del "$ip" dev kids0 2>/dev/null; log "camera hub: unpinned $ip";; esac
+  done
+  printf '%s\n' $want > "$pins"
+}
+
+# Every element of a concatenated set as "a b port packets", one per line.
+set_tuples(){
+  nft -j list set inet kids "$1" 2>/dev/null | python3 -c '
+import sys, json
+try: d = json.load(sys.stdin)
+except Exception: sys.exit(0)
+for blk in d.get("nftables", []):
+    for e in (blk.get("set") or {}).get("elem", []) or []:
+        el = e.get("elem", e) if isinstance(e, dict) else e
+        if not isinstance(el, dict): continue
+        v = el.get("val")
+        if isinstance(v, dict) and isinstance(v.get("concat"), list) and len(v["concat"]) == 3:
+            a, b, p = v["concat"]
+            print(a, b, p, (el.get("counter") or {}).get("packets", 0))
+' 2>/dev/null; }
+
+# The camera watch (DECISIONS.md, "A camera hub on the host"). kids.nft writes
+# down two kinds of thing about the cameras a parent named for the hub, and
+# this turns each NEW one into an alert a parent will see:
+#   cam_probe   anything other than the hub's RTSP/ONVIF reaching for a
+#               named camera through the gateway
+#   cam_inward  a named camera trying to start a conversation with this host,
+#               the house network or the tailnet
+#   cam_p2p     a named camera's UDP to a high port inside the house: a vendor
+#               app's direct attempt (the Tapo app on a phone on the house wifi
+#               is handed the camera's address by the vendor's cloud, and the
+#               camera then tries the phone's own address). One or two
+#               machines is that; more than CAM_P2P_PEERS (3) different ones
+#               in a day is a scan dressed as it, and is alerted once that day.
+#               So is more than CAM_P2P_PORTS (64) ports on one machine: the
+#               app uses a handful a day (6 and 4 on the live camera), and a
+#               sweep of one machine's ports would otherwise stay quiet, and
+#               fill the set so that no later peer could be counted at all.
+# Once a day per thing: /tmp/cam_alerted keeps each key with the time it was
+# said, and a key is said again only 24 hours later (the sets keep an entry a
+# day from its LAST packet, so a key that ended at midnight said everything
+# still in them a second time). A key is kept only once the alert reached the
+# database, so a database blip delays an alert rather than losing it. A
+# gateway restart can repeat one alert; nothing drops one.
+camera_watch(){
+  # Grouped and capped, so the watch cannot become the attack. A child who
+  # takes a camera's address and scans the house network writes thousands of
+  # tuples; one alert per tuple, each a database round trip, used to hold up
+  # the whole reconcile loop (bedtimes included) for an hour or more. Now:
+  # one alert per source and camera (probes) or per camera (reaching inward)
+  # a day, naming how many ports, at most CAM_ALERTS_PER_PASS of them a pass,
+  # and one line saying how many more are waiting. The sets themselves are
+  # capped in kids.nft, and this runs beside the reconcile loop, not in it.
+  local hub; hub="$(nft -j list set inet kids hub_src 2>/dev/null | grep -oE '"[0-9]+(\.[0-9]+){3}"' | tr -d '"' | head -1)"
+  local seen="${CAM_ALERTED:-/tmp/cam_alerted}" now budget="${CAM_ALERTS_PER_PASS:-3}"
+  now="${CAM_NOW:-$(date +%s)}"   # CAM_NOW: test/firewall-test.sh moves the clock
+  # Keys said more than a day ago go (and any line not in the "key|time" form).
+  touch "$seen"; awk -F'|' -v now="$now" 'NF == 2 && $2 ~ /^[0-9]+$/ && now - $2 < 86400' "$seen" > "$seen.new" 2>/dev/null; mv -f "$seen.new" "$seen"
+  local todo; todo="$( { set_tuples cam_probe | awk '{k=$1" "$2; n[k]++; if (!(k in p)) p[k]=$3} END {for (k in n) print "probe", k, n[k], p[k]}'
+                         set_tuples cam_inward | awk '{n[$1]++; if (!($1 in d)) d[$1]=$2" "$3} END {for (c in n) print "inward", c, n[c], d[c]}'
+                         set_tuples cam_p2p | awk -v lim="${CAM_P2P_PEERS:-3}" -v plim="${CAM_P2P_PORTS:-64}" \
+                                               '{k=$1" "$2; if (!(k in h)) {h[k]=1; n[$1]++; if (!($1 in d)) d[$1]=$2" "$3}
+                                                 if (++pp[k] > mp[$1]) {mp[$1]=pp[k]; md[$1]=$2}}
+                                                 END {for (c in n) if (n[c] > lim) print "p2pscan", c, n[c], d[c]
+                                                                   else if (mp[c] > plim) print "p2pports", c, mp[c], md[c]}'; } \
+                       | while read -r kind a b c d e; do
+                           case "$kind" in probe) key="probe $a $b";; *) key="$kind $a";; esac
+                           cut -d'|' -f1 "$seen" | grep -qxF "$key" || printf '%s|%s %s %s %s %s %s\n' "$key" "$kind" "$a" "$b" "$c" "$d" "$e"; done)"
+  [ -n "$todo" ] || return 0
+  local total; total="$(printf '%s\n' "$todo" | wc -l)"
+  # A camera by the name the parent gave it, with its address: "the Main area
+  # (192.168.60.149)". The address is the firewall's own counter, checked to
+  # be an IPv4 address before it is put in the query.
+  camname(){ local n=""
+    [[ "$1" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && n="$(PGCONNECT_TIMEOUT=5 timeout 5 psql "$DB" -tAc "SELECT coalesce(label,hostname) FROM devices WHERE host(reserved_ip)='$1' LIMIT 1" 2>/dev/null)"
+    if [ -n "$n" ]; then printf 'the %s (%s)' "$n" "$1"; else printf 'camera %s' "$1"; fi; }
+  printf '%s\n' "$todo" | head -n "$budget" | while IFS='|' read -r key rest; do
+    ALERT_RC=0
+    set -- $rest
+    if [ "$1" = probe ]; then
+      local src="$2" cam="$3" n="$4" port="$5" what
+      what="port $port"; [ "$n" -gt 1 ] && what="$n ports (port $port among them)"
+      if [ -n "$hub" ] && [ "$src" = "$hub" ]; then
+        alert warn "Camera watch: this machine (the camera hub's address, $hub) tried $(camname "$cam") on $what. The hub may only use 554 (RTSP) and 2020 (ONVIF), so it was refused. Usually a hub setting asking the camera for something else." camera
+      else
+        alert urgent "Camera watch: $src tried to connect to $(camname "$cam") on $what. Only the camera hub on this machine may reach it, so it was refused. If you do not recognise $src, something on that network is looking for cameras." camera
+      fi
+    elif [ "$1" = p2pscan ]; then
+      alert urgent "Camera watch: $(camname "$2") (or something using its address) sent UDP to $3 different machines inside your own networks ($4 among them). It was refused. The camera's own app reaching a phone accounts for one or two of these, never this many: this looks like a scan. Check its settings and firmware." camera
+    elif [ "$1" = p2pports ]; then
+      alert urgent "Camera watch: $(camname "$2") (or something using its address) sent UDP to $3 different ports on $4 today. It was refused. The camera's own app uses a handful of ports a day, never this many: this looks like a scan of that machine. Check the camera's settings and firmware." camera
+    else
+      local cam="$2" n="$3" dst="$4" port="$5" what
+      what="$dst on port $port"; [ "$n" -gt 1 ] && what="$n places inside your own networks ($dst on port $port among them)"
+      alert urgent "Camera watch: $(camname "$cam") (or something using its address) tried to start a connection to $what. It was refused. A camera has no reason to do that unless it is set to push events somewhere, or somebody else is running it or borrowing its address. Check its settings and firmware." camera
+    fi
+    [ "${ALERT_RC:-0}" = 0 ] && printf '%s|%s\n' "$key" "$now" >> "$seen"
+  done
+  [ "$total" -gt "$budget" ] && log "camera watch: $((total - budget)) more camera alert(s) waiting for the next pass"
+  return 0
+}
+# end of the camera watch (test/firewall-test.sh runs the functions above, from pin_hub_neighbours)
 
 # The Tor relay list. Reconciled here rather than in sync_state because it is
 # thousands of addresses that change once a day, and diffing that every fifteen
@@ -292,11 +470,17 @@ sync_safety_net(){
   done
   ips=$(printf "%b" "$list" | sort -u | paste -sd,)
   if [ -n "$ips" ]; then
-    nft flush set inet kids kids_allow
-    nft add element inet kids kids_allow "{ $ips }"
-    log "safety net: $(printf "%b" "$list" | sort -u | grep -c .) addresses loaded (help lines, schoolwork and the reading list)"
+    # One command line, so nft applies the flush and the add together or not
+    # at all. As two calls, an add that failed left the set flushed and the
+    # help lines unreachable until the next sync (bin/genkan allow-sync had
+    # the same fault; both fixed 2026-10-17).
+    if nft "flush set inet kids kids_allow; add element inet kids kids_allow { $ips }"; then
+      log "safety net: $(printf "%b" "$list" | sort -u | grep -c .) addresses loaded (help lines, schoolwork and the reading list)"
+    else
+      alert warn "safety net: the firewall refused the new addresses; the previous safety net stays in place"
+    fi
   else
-    alert warn "safety net: resolved 0 addresses; help-line allowlist is EMPTY until next sync"
+    alert warn "safety net: resolved 0 addresses, so the safety net was left as it was (empty, if this is the first sync since start-up)"
   fi
 }
 

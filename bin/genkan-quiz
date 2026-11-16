@@ -33,7 +33,7 @@ PORTAL_CONTAINER="${PORTAL_CONTAINER:-genkan-portal}"
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 ck_id(){ [[ "$1" =~ ^[a-z0-9-]{1,40}$ ]] || { echo "genkan-quiz: bad bank id '$1' (lowercase, digits and hyphens)" >&2; exit 1; }; }
 ck_name(){ [[ "$1" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || { echo "genkan-quiz: bad name '$1'" >&2; exit 1; }; }
 need_dir(){ [ -d "$QUIZ_DIR" ] || { echo "genkan-quiz: no bank directory at $QUIZ_DIR (set GENKAN_REPO or QUIZ_DIR)" >&2; exit 1; }; }
@@ -105,15 +105,28 @@ cmd_install(){ need_dir; need_validator
     echo "  (a bank id is permanent once kids have earned from it: replacing keeps their history)" >&2
     exit 1
   fi
+  # A bank being replaced is kept until the new one has passed, so a failure
+  # below puts it back. It used to be deleted along with the new file, which
+  # under --force left the household with neither.
+  local backup=""
+  if [ -e "$dest" ]; then backup="$(mktemp)"; cp -p "$dest" "$backup"; fi
   install -m 0644 "$src" "$dest"
 
   # 2. The whole directory, so a clash with an existing bank cannot slip in.
-  #    If it fails now, the new file comes straight back out.
-  if ! node "$VALIDATOR"; then
-    rm -f "$dest"
-    echo "genkan-quiz: removed $base again, it broke the set" >&2
+  #    The files in QUIZ_DIR by name: the validator run with no arguments reads
+  #    the repo's own portal/quizzes, so on a box whose QUIZ_DIR is elsewhere
+  #    this used to check a directory the bank had not gone into.
+  if ! node "$VALIDATOR" "$QUIZ_DIR"/*.json; then
+    if [ -n "$backup" ]; then
+      cp -p "$backup" "$dest"; rm -f "$backup"
+      echo "genkan-quiz: put the old $base back: the directory does not pass with the new one in it (above)" >&2
+    else
+      rm -f "$dest"
+      echo "genkan-quiz: removed $base again: the directory does not pass with it in (above)" >&2
+    fi
     exit 1
   fi
+  [ -z "$backup" ] || rm -f "$backup"
   echo "installed $dest"
   cmd_reload
   echo "kids will see it on the portal now. Try it yourself first: it is their time."

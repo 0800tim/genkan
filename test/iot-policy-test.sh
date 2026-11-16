@@ -42,7 +42,14 @@ SPK="ip netns exec genkan-iot-spk"
 PHONE="ip netns exec genkan-iot-phone"
 NET="ip netns exec $NETNS"
 pass=0; fail=0; pids=""
-psql(){ docker exec -i postgres psql -U postgres -d kids_network -tAc "$1"; }
+# ITS OWN DATABASE. Until 2026-10-03 this ran the real generator against the
+# household database: it wrote its test devices there, generated policy for
+# the REAL camera and lock alongside them, and raised iot-policy alerts about
+# them on the family's dashboard (ten in two minutes, on 2026-10-03 at 02:31).
+DB="genkan_iot_test_$$"
+case "$DB" in kids_network) echo "REFUSING: never the household database"; exit 1;; esac
+export GENKAN_DB="$DB" GENKAN_DB_ROLE=postgres
+psql(){ docker exec -i postgres psql -U postgres -d "$DB" -tAc "$1" </dev/null; }
 policy(){ NFT_NS=$GWNS IOT_POLICY_MODE="$1" bash "$R/bin/genkan-iot-policy" apply >"$TMP/apply.log" 2>&1; }
 
 cleanup(){
@@ -51,12 +58,15 @@ cleanup(){
   [ -n "${TMP:-}" ] && rm -rf "$TMP"
   # The test rows, and nothing else. device_policy and device_access_grants
   # both cascade from devices, so removing the devices removes the policy.
-  psql "DELETE FROM devices WHERE label LIKE 'iot-test-%'" >/dev/null 2>&1
-  psql "DELETE FROM vendor_ips WHERE host(ip) LIKE '203.0.113.%'" >/dev/null 2>&1
+  docker exec -i postgres psql -U postgres -qc "DROP DATABASE IF EXISTS $DB;" >/dev/null 2>&1
 }
 trap cleanup EXIT
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cleanup
+docker exec -i postgres psql -U postgres -qc "CREATE DATABASE $DB;" >/dev/null 2>&1 \
+  || { echo "could not create a test database"; exit 1; }
+out=$(bash "$R/config/db/load.sh" "$DB" postgres 2>&1)
+case "$out" in *FAILED*) echo "the schema did not load:"; printf '%s\n' "$out" | grep FAILED; exit 1;; esac
 # After the opening sweep, or the sweep would take the scratch directory with it.
 TMP="$(mktemp -d -t iot-policy-test.XXXXXX)"
 
@@ -203,6 +213,50 @@ check  "the camera cannot reach another smart device"             no  genkan-iot
 check  "the camera cannot reach the main house LAN"               no  genkan-iot-cam 192.168.1.10 80
 check  "nothing on the internet can start a conversation with it" no  $NETNS 192.168.60.201 80
 counted "the refused lateral attempt is counted, so it can be reported" "lateral movement between smart devices"
+
+echo
+echo "ENFORCE mode: the camera hub on the host still reaches a camera a parent named"
+# 172.18.0.1 stands in for the host (the hub's address, as the gateway reads it
+# off its default route). The camera gets an RTSP listener of its own.
+ip netns exec $NETNS ip addr add 172.18.0.1/32 dev n-eth0; $GW ip route add 172.18.0.1/32 dev wan0
+ip netns exec genkan-iot-cam python3 -c "
+import socket
+s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('0.0.0.0',554)); s.listen(8)
+while True:
+    c,_=s.accept(); c.sendall(b'RTSP'); c.close()" >/dev/null 2>&1 & pids="$pids $!"
+sleep 0.5
+hubto(){ ip netns exec $NETNS timeout 4 python3 -c "
+import socket,sys
+s=socket.socket(); s.settimeout(2); s.bind((sys.argv[1],0)); s.connect((sys.argv[2],int(sys.argv[3]))); print(s.recv(8).decode())" "$@" 2>/dev/null; }
+out=$(NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" set iot-test-camera reachable_from_hub yes)
+case "$out" in *"within 15 seconds"*) ok "iot set reachable_from_hub says the gateway picks it up by itself";; *) bad "iot set reachable_from_hub: $out";; esac
+NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" show iot-test-camera | grep -q 'from the hub  yes' \
+  && ok "iot show says the hub may reach it" || bad "iot show: $(NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" show iot-test-camera | grep hub)"
+# What the gateway's reconcile loop would load, from the same view it reads.
+cams=$(psql "SELECT string_agg(ip, ',') FROM hub_camera_ips")
+[ "$cams" = 192.168.60.201 ] && ok "hub_camera_ips holds the camera and nothing else" || bad "hub_camera_ips: '$cams'"
+$GW $NFT add element inet kids hub_src "{ 172.18.0.1 }"; $GW $NFT add element inet kids hub_cams "{ $cams }"
+policy enforce
+[ "$(hubto 172.18.0.1 192.168.60.201 554)" = RTSP ] && ok "the hub opens RTSP to the named camera in enforce mode" \
+  || bad "the hub could not reach the camera's RTSP in enforce mode"
+[ -z "$(hubto 172.18.0.1 192.168.60.201 80)" ] && ok "but no other port on it" || bad "the hub reached the camera on :80"
+[ -z "$(hubto 192.168.1.10 192.168.60.201 554)" ] && ok "and the house LAN cannot reach the camera's RTSP" || bad "the house LAN reached RTSP"
+[ -z "$(hubto 172.18.0.1 192.168.60.202 554)" ] && ok "and the hub cannot reach a device nobody named" || bad "the hub reached the vacuum"
+banner "the camera still reaches its vendor cloud with the hub on" FAR genkan-iot-cam 203.0.113.2 443
+shown=$(NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" show iot-test-camera)
+printf '%s\n' "$shown" | grep -q 'hub connections 1 since' && ok "iot show counts the hub's connection" || bad "iot show hub count: $(printf '%s' "$shown" | grep hub)"
+printf '%s\n' "$shown" | grep -q '192.168.1.10 on port 554' && ok "iot show lists the refused house LAN attempt" || bad "iot show refused: $(printf '%s' "$shown" | grep refused)"
+printf '%s\n' "$shown" | grep -q '203.0.113.2 port 443' && ok "iot show lists where the camera talks out to" || bad "iot show out: $(printf '%s' "$shown" | grep -A2 'talks out')"
+$GW $NFT flush set inet kids hub_cams; $GW $NFT flush set inet kids hub_src
+# Bark settings: checked by iot set, described by iot show.
+o=$(NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" set iot-test-camera bark_minutes 0 2>&1)
+case "$o" in *"whole number from 1 to 30"*) ok "iot set refuses a bark setting out of range";; *) bad "bark_minutes 0: $o";; esac
+o=$(NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" set iot-test-camera bark_sensitivity 0.2 2>&1)
+case "$o" in *"picks it up within a minute"*) ok "and takes one in range";; *) bad "bark_sensitivity 0.2: $o";; esac
+NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" set iot-test-camera bark_repeat_min 0 >/dev/null
+NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" show iot-test-camera 2>/dev/null | grep -q '2 barking minute(s) in a row (3+ barking seconds each, at 0.2); no reminders' \
+  && ok "iot show describes how the camera alerts" || bad "iot show bark line: $(NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" show iot-test-camera 2>/dev/null | grep -A1 'bark alerts')"
+NFT_NS=$GWNS bash "$R/bin/genkan-iot-policy" set iot-test-camera reachable_from_hub no >/dev/null
 
 echo
 echo "The trap: a parent viewing their own camera must keep working"

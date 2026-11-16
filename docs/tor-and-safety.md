@@ -4,11 +4,13 @@ For parents and contributors. What the Tor/darknet layer actually does,
 what it honestly cannot do, and why the response to a blocked attempt is a
 warm page and a conversation, not a punishment screen.
 
-**Status: built, with one gap.** The DNS layer, the `tor_nodes` and `tor_dev`
-nft sets, the daily relay-list refresh and the warm portal page all ship and
-are covered by tests. The one piece still missing is the alert pass that turns
-a `tor_dev` counter into an alert row, so the IP road counts attempts but does
-not yet tell you about them. Detail at the end of this file.
+**Status: built.** The DNS layer, the `tor_nodes` and `tor_dev` nft sets, the
+daily relay-list refresh and the warm portal page all ship and are covered by
+tests. Since 2026-10-03 (branch `tor-counter-alerts`, until merged) `genkan-alerts`
+also reads `tor_dev` after its DNS pass, resets it, and raises one `tor` alert
+per child per day, saying how many attempts there were and that the firewall
+refused every one. A device Genkan does not know gets its own alert, named by
+address. Before that, the IP road counted attempts and told nobody.
 
 ## Why this layer exists
 

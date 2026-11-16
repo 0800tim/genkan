@@ -15,6 +15,10 @@
 #    execFile is ever reached, and switches live.mjs to a synthetic sampler.
 #    bin/ is not mounted either, so there is nothing to execute.
 #  * No NET_ADMIN, no host networking, no privileged flag.
+#  * Neither server is the database superuser. The dashboard is kids_app and
+#    the portal kids_portal, the household's own roles; only demo/reseed.sh
+#    uses postgres. And each visitor has a budget of POSTs (server.mjs,
+#    demoPostAllowed), so one visitor cannot fill the disk overnight.
 name: genkan-demo
 
 services:
@@ -39,7 +43,7 @@ services:
     restart: unless-stopped
 
   demo-dashboard:
-    image: node:22-slim
+    image: node:24-slim
     container_name: genkan-demo-dashboard
     depends_on:
       demo-db:
@@ -52,7 +56,9 @@ services:
       TZ: Pacific/Auckland
       BIND: 0.0.0.0
       PORT: "8899"
-      KIDS_DB_URL: postgres://postgres:demo@demo-db:5432/genkan_demo
+      # The household's own dashboard role, never postgres. demo/reseed.sh
+      # gives it a login; grants.sql gives it exactly what it has at home.
+      KIDS_DB_URL: postgres://kids_app:demo@demo-db:5432/genkan_demo
       QUIZ_DIR: /quizzes
       # The control API guard. The page hands it to itself from a same-origin
       # cookie exactly as it does at home, so the demo exercises that path too.
@@ -82,7 +88,7 @@ services:
   # shells out to anything, it only reads and writes the database, so there is
   # nothing here that could reach a firewall even if it wanted to.
   demo-portal:
-    image: node:22-slim
+    image: node:24-slim
     container_name: genkan-demo-portal
     depends_on:
       demo-db:
@@ -93,7 +99,8 @@ services:
       TZ: Pacific/Auckland
       BIND: 0.0.0.0
       PORT: "8890"
-      KIDS_DB_URL: postgres://postgres:demo@demo-db:5432/genkan_demo
+      # The portal's own role, as at home with portal.env (docs/OPERATIONS.md).
+      KIDS_PORTAL_DB_URL: postgres://kids_portal:demo@demo-db:5432/genkan_demo
       QUIZ_DIR: /quizzes
     volumes:
       - ../dashboard:/app:ro

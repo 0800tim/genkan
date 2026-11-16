@@ -147,6 +147,33 @@ SELECT (h.off_until IS NOT NULL AND h.off_until > now())              AS is_off,
 FROM house_state h;
 
 -- ---------------------------------------------------------------------------
+-- 4b. The dinner pause, built the same way (2026-10-03)
+-- ---------------------------------------------------------------------------
+-- It used to write a parent's block onto every child and every shared device,
+-- and `resume` wrote a parent's "on" over all of them. So it never ended unless
+-- somebody remembered (a pause pressed at 13:38 on 2026-09-27 was still on at
+-- 19:45, and one pressed at 20:47 on 09-30 outlived a resume that never landed),
+-- and pressed during a bedtime it relabelled the bedtime as a parent's block,
+-- which the morning lift does not touch, while `resume` switched a child on in
+-- the middle of the night. One timestamp fixes all three: nothing is written
+-- against anybody, it lifts itself, and ending it early cannot hand back what
+-- a bedtime, a parent or the clock had already taken.
+CREATE TABLE IF NOT EXISTS dinner_state (
+  only_row  boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+  off_until timestamptz,
+  off_since timestamptz,
+  set_by    text
+);
+INSERT INTO dinner_state (only_row) VALUES (true) ON CONFLICT DO NOTHING;
+
+CREATE OR REPLACE VIEW dinner_status AS
+SELECT (d.off_until IS NOT NULL AND d.off_until > now())               AS is_off,
+       d.off_until, d.off_since, d.set_by,
+       GREATEST(0, ceil(EXTRACT(EPOCH FROM (d.off_until - now()))/60))::int AS minutes_left,
+       (SELECT count(*) FROM ips_in_scope('dinner'))::int                  AS devices_caught
+FROM dinner_state d;
+
+-- ---------------------------------------------------------------------------
 -- 5. What the firewall should be blocking, all of it, in one place
 -- ---------------------------------------------------------------------------
 -- gateway/entrypoint.sh reconciles @kids_block to exactly this every fifteen
@@ -155,6 +182,7 @@ FROM house_state h;
 --   1. it is a person's own device and that person's internet is off
 --   2. it is a shared device that has been cut in its own right
 --   3. the whole-house cut is running and this device is ticked for it
+--   4. the dinner pause is running and this device is in its scope
 --
 -- Smart home, appliances and infrastructure appear in none of the three. Rule 1
 -- gained an explicit category='personal': the old query in entrypoint.sh joined
@@ -177,7 +205,11 @@ CREATE OR REPLACE VIEW blocked_device_ips AS
   SELECT s.ip, 'house-off'
     FROM device_sweeps s, house_state h
    WHERE h.off_until IS NOT NULL AND h.off_until > now()
-     AND s.in_house_off AND s.is_active AND s.ip IS NOT NULL;
+     AND s.in_house_off AND s.is_active AND s.ip IS NOT NULL
+  UNION
+  SELECT p.ip, 'dinner'
+    FROM dinner_state ds, ips_in_scope('dinner') p
+   WHERE ds.off_until IS NOT NULL AND ds.off_until > now();
 
 -- ---------------------------------------------------------------------------
 -- 6. Scopes
@@ -275,6 +307,7 @@ LEFT JOIN device_sweeps w ON w.device_id = d.id;
 
 GRANT SELECT ON device_roster, device_sweeps, blocked_device_ips, house_status TO kids_app;
 GRANT SELECT ON house_state TO kids_app;
+GRANT SELECT ON dinner_state, dinner_status TO kids_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON device_state TO kids_app;
 GRANT UPDATE (caught_by_dinner, caught_by_house_off, policy_tier, category) ON devices TO kids_app;
 GRANT EXECUTE ON FUNCTION people_in_scope(text) TO kids_app;

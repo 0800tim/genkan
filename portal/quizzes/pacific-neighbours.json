@@ -1,0 +1,640 @@
+{
+  "id": "pacific-neighbours",
+  "title": "Our Pacific Neighbours",
+  "emoji": "🌊",
+  "suggested_age_min": 8,
+  "subject": "social-sciences",
+  "year_from": 4,
+  "year_to": 10,
+  "year_note": "Not tied to one curriculum year. Fits the NZ social sciences strand on place, people and culture, and Pacific identity, from about Year 4 (age 8) up.",
+  "minutes_per_pass": 10,
+  "pass_mark": 8,
+  "questions_per_round": 10,
+  "source_note": "DRAFT (2026-10-03). Greetings and thank-you phrases are as Massey University's Pacific greetings page lists them (massey.ac.nz), checked 2026-10-03. Tokelau's three atolls checked against the same date's sources. Capitals, currencies, flags, the Realm of New Zealand and the 2016 Fiji sevens gold are well established. Pacific language content should still be read by a speaker before it ships, as the curriculum runbook asks; 'umu' is used widely across Polynesia and some islands spell or say it differently.",
+  "questions": [
+    {
+      "id": "pac-001",
+      "prompt": "How do you say hello in Samoan?",
+      "choices": [
+        "Talofa lava",
+        "Kia orana",
+        "Bula",
+        "Mālō e lelei"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Talofa lava is the Samoan greeting."
+    },
+    {
+      "id": "pac-002",
+      "prompt": "How do you say hello in Cook Islands Māori?",
+      "choices": [
+        "Bula",
+        "Kia orana",
+        "Fakaalofa lahi atu",
+        "Talofa"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Kia orana is the Cook Islands Māori greeting, close to kia ora in te reo Māori."
+    },
+    {
+      "id": "pac-003",
+      "prompt": "Which greeting would you hear in Fiji?",
+      "choices": [
+        "Bula",
+        "Aloha",
+        "Talofa lava",
+        "Kia orana"
+      ],
+      "answer_index": 0,
+      "difficulty": 1,
+      "explanation": "Bula, or ni sa bula, is the everyday Fijian greeting."
+    },
+    {
+      "id": "pac-004",
+      "prompt": "How do you say hello in Tongan?",
+      "choices": [
+        "Fakaalofa lahi atu",
+        "Talofa",
+        "Mālō e lelei",
+        "Ko na mauri"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Mālō e lelei is the Tongan greeting."
+    },
+    {
+      "id": "pac-005",
+      "prompt": "How do you say hello in Niuean?",
+      "choices": [
+        "Fakaalofa lahi atu",
+        "Kia orana",
+        "Bula",
+        "Talofa lava"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Fakaalofa lahi atu is the Niuean greeting. Fakaalofa is about showing love and compassion."
+    },
+    {
+      "id": "pac-006",
+      "prompt": "Which greeting is from Kiribati?",
+      "choices": [
+        "Ko na mauri",
+        "Mālō e lelei",
+        "Kia orana",
+        "Talofa"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Ko na mauri is the greeting in Kiribati."
+    },
+    {
+      "id": "pac-007",
+      "prompt": "What does 'Vinaka' mean in Fijian?",
+      "choices": [
+        "Goodbye",
+        "Thank you",
+        "Yes",
+        "Welcome"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Vinaka is thank you in Fijian."
+    },
+    {
+      "id": "pac-008",
+      "prompt": "What does 'Fa'afetai' mean in Samoan?",
+      "choices": [
+        "Thank you",
+        "Hello",
+        "Family",
+        "Food"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Fa'afetai, often fa'afetai lava, is thank you in Samoan."
+    },
+    {
+      "id": "pac-009",
+      "prompt": "'Meitaki maata' is how you say thank you in which language?",
+      "choices": [
+        "Tongan",
+        "Cook Islands Māori",
+        "Samoan",
+        "Fijian"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Meitaki maata is a big thank you in Cook Islands Māori."
+    },
+    {
+      "id": "pac-010",
+      "prompt": "'Fakafetai lasi' is thank you in which language?",
+      "choices": [
+        "Tuvaluan",
+        "Fijian",
+        "Kiribati",
+        "Hawaiian"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Fakafetai lasi is Tuvaluan. Notice how close it is to the Samoan fa'afetai."
+    },
+    {
+      "id": "pac-011",
+      "prompt": "What is the capital of Samoa?",
+      "choices": [
+        "Suva",
+        "Apia",
+        "Nukuʻalofa",
+        "Alofi"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Apia, on the island of Upolu, is the capital of Samoa."
+    },
+    {
+      "id": "pac-012",
+      "prompt": "What is the capital of Fiji?",
+      "choices": [
+        "Nadi",
+        "Suva",
+        "Port Vila",
+        "Honiara"
+      ],
+      "answer_index": 1,
+      "difficulty": 1,
+      "explanation": "Suva is Fiji's capital. Nadi is where the main international airport is."
+    },
+    {
+      "id": "pac-013",
+      "prompt": "What is the capital of Tonga?",
+      "choices": [
+        "Nukuʻalofa",
+        "Apia",
+        "Avarua",
+        "Funafuti"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Nukuʻalofa, on the island of Tongatapu, is the capital of Tonga."
+    },
+    {
+      "id": "pac-014",
+      "prompt": "What is the main town and capital of the Cook Islands?",
+      "choices": [
+        "Alofi",
+        "Avarua",
+        "Suva",
+        "Apia"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "Avarua, on Rarotonga, is the capital of the Cook Islands."
+    },
+    {
+      "id": "pac-015",
+      "prompt": "What is the capital of Niue?",
+      "choices": [
+        "Alofi",
+        "Avarua",
+        "Funafuti",
+        "Port Moresby"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Alofi is Niue's capital. Niue is a single island."
+    },
+    {
+      "id": "pac-016",
+      "prompt": "What is the capital of Vanuatu?",
+      "choices": [
+        "Honiara",
+        "Port Vila",
+        "Suva",
+        "Tarawa"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Port Vila, on the island of Efate, is the capital of Vanuatu."
+    },
+    {
+      "id": "pac-017",
+      "prompt": "What is the capital of Papua New Guinea?",
+      "choices": [
+        "Port Moresby",
+        "Lae",
+        "Honiara",
+        "Port Vila"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Port Moresby is the capital of Papua New Guinea."
+    },
+    {
+      "id": "pac-018",
+      "prompt": "What is the capital of the Solomon Islands?",
+      "choices": [
+        "Port Vila",
+        "Honiara",
+        "Apia",
+        "Suva"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Honiara, on the island of Guadalcanal, is the capital of the Solomon Islands."
+    },
+    {
+      "id": "pac-019",
+      "prompt": "Funafuti is the capital of which country?",
+      "choices": [
+        "Kiribati",
+        "Tuvalu",
+        "Tonga",
+        "Nauru"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "Funafuti is an atoll and the capital of Tuvalu, one of the smallest countries in the world."
+    },
+    {
+      "id": "pac-020",
+      "prompt": "Tarawa is the capital of which country?",
+      "choices": [
+        "Kiribati",
+        "Tuvalu",
+        "Fiji",
+        "Samoa"
+      ],
+      "answer_index": 0,
+      "difficulty": 4,
+      "explanation": "Tarawa is the capital of Kiribati."
+    },
+    {
+      "id": "pac-021",
+      "prompt": "Which of these places has a special relationship with New Zealand called free association?",
+      "choices": [
+        "Fiji",
+        "The Cook Islands",
+        "Tonga",
+        "Vanuatu"
+      ],
+      "answer_index": 1,
+      "difficulty": 2,
+      "explanation": "The Cook Islands govern themselves in free association with New Zealand, and Cook Islanders are New Zealand citizens."
+    },
+    {
+      "id": "pac-022",
+      "prompt": "Which island nation, also in free association with New Zealand, is a single raised coral island?",
+      "choices": [
+        "Niue",
+        "Samoa",
+        "Tonga",
+        "Fiji"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "Niue is one island, self-governing in free association with New Zealand."
+    },
+    {
+      "id": "pac-023",
+      "prompt": "Tokelau is a territory of which country?",
+      "choices": [
+        "Australia",
+        "New Zealand",
+        "France",
+        "The United States"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Tokelau is a territory of New Zealand, and Tokelauans are New Zealand citizens."
+    },
+    {
+      "id": "pac-024",
+      "prompt": "How many atolls make up Tokelau?",
+      "choices": [
+        "One",
+        "Two",
+        "Three",
+        "Seven"
+      ],
+      "answer_index": 2,
+      "difficulty": 4,
+      "explanation": "Tokelau is three atolls: Atafu, Nukunonu and Fakaofo."
+    },
+    {
+      "id": "pac-025",
+      "prompt": "Which of these is one of Tokelau's atolls?",
+      "choices": [
+        "Rarotonga",
+        "Fakaofo",
+        "Upolu",
+        "Tongatapu"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "Fakaofo is one of Tokelau's three atolls, with Atafu and Nukunonu."
+    },
+    {
+      "id": "pac-026",
+      "prompt": "Which money do people use in the Cook Islands, Niue and Tokelau?",
+      "choices": [
+        "The Australian dollar",
+        "The New Zealand dollar",
+        "The Fijian dollar",
+        "The tālā"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "All three use the New Zealand dollar."
+    },
+    {
+      "id": "pac-027",
+      "prompt": "What is Samoa's money called?",
+      "choices": [
+        "Paʻanga",
+        "Tālā",
+        "Vatu",
+        "Kina"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Samoa's currency is the tālā."
+    },
+    {
+      "id": "pac-028",
+      "prompt": "What is Tonga's money called?",
+      "choices": [
+        "Tālā",
+        "Paʻanga",
+        "Dollar",
+        "Kina"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Tonga's currency is the paʻanga."
+    },
+    {
+      "id": "pac-029",
+      "prompt": "Which Pacific country has its own king who lives there?",
+      "choices": [
+        "Samoa",
+        "Fiji",
+        "Tonga",
+        "Niue"
+      ],
+      "answer_index": 2,
+      "difficulty": 3,
+      "explanation": "Tonga is a kingdom with its own royal family."
+    },
+    {
+      "id": "pac-030",
+      "prompt": "Samoa's flag is red with a blue corner. What is in the blue corner?",
+      "choices": [
+        "A red cross",
+        "The Southern Cross stars",
+        "A shield",
+        "A palm tree"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Samoa's flag shows the five white stars of the Southern Cross in its blue corner."
+    },
+    {
+      "id": "pac-031",
+      "prompt": "Tonga's flag is red with a white corner. What is in the white corner?",
+      "choices": [
+        "A red cross",
+        "A star",
+        "A crown",
+        "A bird"
+      ],
+      "answer_index": 0,
+      "difficulty": 4,
+      "explanation": "Tonga's flag has a red cross in its white corner."
+    },
+    {
+      "id": "pac-032",
+      "prompt": "Fiji's flag is light blue with a shield and which other symbol?",
+      "choices": [
+        "The Southern Cross",
+        "The Union Jack",
+        "A crescent moon",
+        "A canoe"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Fiji's flag keeps the Union Jack in the corner, alongside the shield."
+    },
+    {
+      "id": "pac-033",
+      "prompt": "Which ocean are all of these countries in?",
+      "choices": [
+        "Atlantic",
+        "Indian",
+        "Pacific",
+        "Arctic"
+      ],
+      "answer_index": 2,
+      "difficulty": 2,
+      "explanation": "Samoa, Tonga, Fiji and their neighbours are all in the Pacific, the largest ocean on Earth."
+    },
+    {
+      "id": "pac-034",
+      "prompt": "Which Pacific Island country has by far the most people?",
+      "choices": [
+        "Fiji",
+        "Papua New Guinea",
+        "Samoa",
+        "Vanuatu"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Papua New Guinea has millions more people than any other Pacific Island country."
+    },
+    {
+      "id": "pac-035",
+      "prompt": "The Polynesian Triangle has Hawaiʻi at one corner and Aotearoa New Zealand at another. What is at the third?",
+      "choices": [
+        "Fiji",
+        "Rapa Nui (Easter Island)",
+        "Tahiti",
+        "Guam"
+      ],
+      "answer_index": 1,
+      "difficulty": 3,
+      "explanation": "Rapa Nui, Easter Island, is the eastern corner of the Polynesian Triangle."
+    },
+    {
+      "id": "pac-036",
+      "prompt": "Where are the famous giant stone heads called moai?",
+      "choices": [
+        "Rapa Nui (Easter Island)",
+        "Tonga",
+        "Rarotonga",
+        "Fiji"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "The moai stand on Rapa Nui, Easter Island."
+    },
+    {
+      "id": "pac-037",
+      "prompt": "Which country stretches across the equator AND the 180th meridian, so it is in all four hemispheres?",
+      "choices": [
+        "Kiribati",
+        "Tonga",
+        "Samoa",
+        "Niue"
+      ],
+      "answer_index": 0,
+      "difficulty": 4,
+      "explanation": "Kiribati's islands are spread across both lines, which puts it in all four hemispheres."
+    },
+    {
+      "id": "pac-038",
+      "prompt": "Samoa, Tonga and Aotearoa are in Polynesia. Which region is Papua New Guinea in?",
+      "choices": [
+        "Polynesia",
+        "Melanesia",
+        "Micronesia",
+        "Australasia only"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "Papua New Guinea, the Solomon Islands, Vanuatu and Fiji are usually grouped as Melanesia."
+    },
+    {
+      "id": "pac-039",
+      "prompt": "Which region does Kiribati belong to, meaning 'small islands'?",
+      "choices": [
+        "Melanesia",
+        "Polynesia",
+        "Micronesia",
+        "Indonesia"
+      ],
+      "answer_index": 2,
+      "difficulty": 5,
+      "explanation": "Kiribati is part of Micronesia. Micro means small and nesia means islands."
+    },
+    {
+      "id": "pac-040",
+      "prompt": "What is an atoll?",
+      "choices": [
+        "A ring-shaped coral island around a lagoon",
+        "A volcano under the sea",
+        "A very tall mountain",
+        "A river delta"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "An atoll is a ring of coral islands around a lagoon. Tokelau and Tuvalu are made of atolls."
+    },
+    {
+      "id": "pac-041",
+      "prompt": "Why are low-lying atoll nations like Tuvalu especially worried about climate change?",
+      "choices": [
+        "Their islands are very close to sea level",
+        "They have no rain",
+        "They are too cold",
+        "They are very crowded with forests"
+      ],
+      "answer_index": 0,
+      "difficulty": 4,
+      "explanation": "Much of an atoll is only a few metres above the sea, so rising seas threaten homes and fresh water."
+    },
+    {
+      "id": "pac-042",
+      "prompt": "How did the ancestors of Māori and other Polynesians first reach their islands?",
+      "choices": [
+        "By sailing canoes, navigating by stars, swells and birds",
+        "By walking over land bridges",
+        "On European ships",
+        "By aeroplane"
+      ],
+      "answer_index": 0,
+      "difficulty": 2,
+      "explanation": "Polynesian navigators crossed thousands of kilometres of ocean in voyaging canoes, reading the stars, swells and birds."
+    },
+    {
+      "id": "pac-043",
+      "prompt": "What is a 'lavalava' in Samoa?",
+      "choices": [
+        "A wrap-around cloth worn like a skirt",
+        "A kind of dance",
+        "A cooked banana",
+        "A fishing net"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "A lavalava is a cloth wrapped around the waist, worn by men and women."
+    },
+    {
+      "id": "pac-044",
+      "prompt": "Which earth oven cooking, like a hāngī, is called 'umu' in Samoa and Tonga?",
+      "choices": [
+        "Cooking in a pit of hot stones",
+        "Frying in oil",
+        "Boiling in a pot",
+        "Smoking over a fire"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "An umu cooks food on hot stones, covered over, much like a hāngī."
+    },
+    {
+      "id": "pac-045",
+      "prompt": "Which country's rugby sevens team won the first Olympic gold medal in that sport in 2016?",
+      "choices": [
+        "New Zealand",
+        "Fiji",
+        "Samoa",
+        "Tonga"
+      ],
+      "answer_index": 1,
+      "difficulty": 4,
+      "explanation": "Fiji won the first Olympic rugby sevens gold in 2016 in Rio, its first Olympic medal of any kind, and won again in Tokyo."
+    },
+    {
+      "id": "pac-046",
+      "prompt": "The 'siva' is a traditional dance from which country?",
+      "choices": [
+        "Samoa",
+        "Fiji",
+        "Papua New Guinea",
+        "Kiribati"
+      ],
+      "answer_index": 0,
+      "difficulty": 3,
+      "explanation": "The siva is a graceful Samoan dance that tells stories with the hands."
+    },
+    {
+      "id": "pac-047",
+      "prompt": "Many Pacific languages share words with te reo Māori. 'Moana' (sea) in te reo is 'moana' in many of them too. Why?",
+      "choices": [
+        "They are all Polynesian languages that share ancestors",
+        "They copied te reo on purpose",
+        "It is a coincidence",
+        "They all come from English"
+      ],
+      "answer_index": 0,
+      "difficulty": 4,
+      "explanation": "Polynesian languages grew from a common ancestor language, so many everyday words are alike."
+    },
+    {
+      "id": "pac-048",
+      "prompt": "Which city is often called the largest Polynesian city in the world?",
+      "choices": [
+        "Suva",
+        "Auckland",
+        "Apia",
+        "Honolulu"
+      ],
+      "answer_index": 1,
+      "difficulty": 5,
+      "explanation": "Auckland is home to people from every Pacific nation, which is why it is often called the largest Polynesian city in the world."
+    }
+  ]
+}

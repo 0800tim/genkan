@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# genkan:summary=Notice what has quietly stopped, and tell a parent once, the way the household alerting rules say.
+#
+#   genkan-watch            one pass (kids-watch.timer runs this every 5 minutes)
+#   genkan-watch digest     the morning list of what has been less than right (07:30)
+#   genkan-watch status     what the watch currently thinks, from its own table
+#
+# WHY. From 2026-10-10 to 10-16 the kids' network card was gone. The gateway
+# sat waiting for it with the firewall unloaded, every timer reported success,
+# no alert was raised, and the children were on the house network with no
+# filter, no meter and no bedtime. genkan-health would have said so in one line,
+# but nothing ran it. This runs it, adds what it cannot see, and remembers how
+# long each problem has lasted:
+#
+#   genkan-health --json     every check it makes (firewall, card, DNS, portal,
+#                            database, safety net, Tor list, ...)
+#   systemd                  each enabled kids-* job: did its last run fail, and
+#                            has its timer fired as often as it should
+#   the database             notification routes that are failing, so alerts
+#                            are not reaching anybody
+#   /var/lib/genkan          the newest database backup or upgrade snapshot
+#
+# HOW IT TALKS (hivemind guide "alerting that gets read"):
+#   * FAIL lasting WATCH_FAIL_RUNS runs (2, so ten minutes) raises ONE urgent
+#     alert per problem, repeated at most once a day while it lasts.
+#   * WARN never alerts on its own. The 07:30 digest lists each warning that
+#     has lasted at least half an hour, and names the same one at most weekly.
+#   * "Back to normal" only for a problem that was alerted on.
+#   * Anything that clears inside ten minutes is logged, nothing more.
+# Alerts go into `alerts`, so genkan-notify delivers them by the household's own
+# routes and the dashboard shows them. This script never sends anything itself.
+#
+# LOGS are one JSON object per line on stdout (the journal): a "run" line every
+# pass, a "change" line whenever a check changes status, an "alert" line for
+# every alert raised. `journalctl -u kids-watch -o cat | jq` reads them.
+#
+# Read-only except for its own two tables, `alerts`, and the heartbeat file
+# the dashboard footer reads (GENKAN_WATCH_FILE). It changes nothing about the
+# household: no firewall, no blocks, no restarts.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+export GW_CONTAINER="${GW_CONTAINER:-genkan-gw}"
+export PG_CONTAINER="${PG_CONTAINER:-postgres}"
+export GENKAN_DB="${GENKAN_DB:-kids_network}"
+export GENKAN_DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
+export GENKAN_HEALTH_CMD="${GENKAN_HEALTH_CMD:-$(command -v genkan-health || echo "$HERE/genkan-health")}"
+export WATCH_SYSTEMCTL="${WATCH_SYSTEMCTL:-systemctl}"
+export GENKAN_WATCH_FILE="${GENKAN_WATCH_FILE:-/var/lib/genkan/watch.json}"
+export GENKAN_BACKUP_GLOBS="${GENKAN_BACKUP_GLOBS:-/var/lib/genkan/releases/*/db.sql.gz /var/backups/genkan-*.sql.gz}"
+export WATCH_FAIL_RUNS="${WATCH_FAIL_RUNS:-2}"
+export WATCH_WARN_MIN="${WATCH_WARN_MIN:-30}"
+MODE="${1:-run}"
+case "$MODE" in run|digest|status) ;; -h|--help) sed -n '3,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
+  *) echo "genkan-watch: unknown command '$MODE' (run, digest, status)" >&2; exit 2;; esac
+[[ "$WATCH_FAIL_RUNS" =~ ^[1-9][0-9]?$ ]] || { echo "genkan-watch: WATCH_FAIL_RUNS must be 1 to 99" >&2; exit 2; }
+[[ "$WATCH_WARN_MIN" =~ ^[0-9]{1,4}$ ]] || { echo "genkan-watch: WATCH_WARN_MIN must be minutes" >&2; exit 2; }
+export WATCH_MODE="$MODE"
+exec python3 -I - <<'PY'
+import glob, json, os, subprocess, sys, time
+from datetime import datetime, timezone
+
+E = os.environ
+MODE = E["WATCH_MODE"]
+NOW = time.time()
+
+def log(event, **kw):
+    print(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                      "job": "genkan-watch", "event": event, **kw}, ensure_ascii=False), flush=True)
+
+def lit(v):
+    if v is None: return "NULL"
+    return "'" + str(v).replace("\x00", "").replace("'", "''") + "'"
+
+def psql(sql):
+    # The SQL goes on stdin, so nothing a check said ever reaches a command line.
+    r = subprocess.run(["docker", "exec", "-i", E["PG_CONTAINER"], "psql", "-U", E["GENKAN_DB_ROLE"],
+                        "-d", E["GENKAN_DB"], "-tA", "-F", "\x1f", "-v", "ON_ERROR_STOP=1", "-q"],
+                       input=sql, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[-1:] or ["psql failed"])
+    return [l.split("\x1f") for l in r.stdout.splitlines() if l]
+
+def sysctl(*args):
+    try:
+        r = subprocess.run([E["WATCH_SYSTEMCTL"], *args], capture_output=True, text=True, timeout=20)
+        return r.returncode, r.stdout.strip()
+    except Exception:
+        return 127, ""
+
+# ---- status: what the watch thinks, for a person at a terminal -------------
+if MODE == "status":
+    try:
+        rows = psql("SELECT status, check_key, streak, to_char(since,'Dy DD Mon HH24:MI'), "
+                    "COALESCE(headline,''), COALESCE(to_char(alerted_at,'Dy HH24:MI'),'') "
+                    "FROM watch_state WHERE status <> 'ok' ORDER BY status DESC, since")
+        last = psql("SELECT COALESCE(to_char(last_run,'Dy DD Mon HH24:MI'),'never'), COALESCE(last_digest::text,'never') FROM watch_runs")
+    except Exception as e:
+        print(f"genkan-watch: cannot read its tables ({e}). Is config/db/schema-watch.sql loaded?"); sys.exit(1)
+    if last: print(f"Last pass: {last[0][0]}. Last digest: {last[0][1]}.")
+    if not rows: print("Nothing is wrong that the watch knows about."); sys.exit(0)
+    for st, key, streak, since, head, alerted in rows:
+        print(f"  {st.upper():5} {head or key}  (since {since}, {streak} run(s){', alerted ' + alerted if alerted else ''})")
+    sys.exit(0)
+
+# ---- digest: the morning list ----------------------------------------------
+if MODE == "digest":
+    try:
+        rows = psql(f"""SELECT check_key, headline, COALESCE(detail,''), to_char(since,'Dy DD Mon') FROM watch_state
+                         WHERE status='warn' AND since < now() - make_interval(mins => {int(E['WATCH_WARN_MIN'])})
+                           AND (digested_at IS NULL OR digested_at < now() - interval '7 days')
+                         ORDER BY since""")
+    except Exception as e:
+        log("error", where="digest", error=str(e)); sys.exit(1)
+    if not rows:
+        psql("UPDATE watch_runs SET last_digest=CURRENT_DATE")
+        log("digest", items=0); sys.exit(0)
+    lines = [f"{h} (since {s}). {d}".strip() for _, h, d, s in rows]
+    body = "Genkan, worth a look:\n- " + "\n- ".join(lines)
+    keys = ",".join(lit(k) for k, *_ in rows)
+    psql(f"""BEGIN;
+      INSERT INTO alerts(severity, category, detail) VALUES ('warn', 'watch-digest', {lit(body[:4000])});
+      UPDATE watch_state SET digested_at=now() WHERE check_key IN ({keys});
+      UPDATE watch_runs SET last_digest=CURRENT_DATE;
+      COMMIT;""")
+    log("digest", items=len(rows), checks=[k for k, *_ in rows])
+    sys.exit(0)
+
+# ---- run: one pass ----------------------------------------------------------
+checks = {}   # key -> (status, headline, detail)
+
+# 1. genkan-health: read-only, and it also refreshes the dashboard's cache.
+try:
+    r = subprocess.run(["bash", E["GENKAN_HEALTH_CMD"], "--json"], capture_output=True, text=True, timeout=180)
+    h = json.loads(r.stdout)
+    for c in h.get("checks", []):
+        st = {"ok": "ok", "warn": "warn", "fail": "fail"}.get(c.get("status"), "warn")
+        checks["health:" + str(c.get("key", "?"))] = (st, c.get("headline", ""), c.get("detail", ""))
+except Exception as e:
+    checks["watch:health"] = ("fail", "Genkan's own health check could not run",
+                              f"genkan-health gave no answer ({type(e).__name__}). Run it by hand: genkan-health")
+
+# 2. The jobs. A timer can be 'active' while the job it starts fails every
+#    run, and genkan-health only asks whether the timer is active. So: did the
+#    last run fail, and has the timer fired as often as it should?
+#    (unit, most seconds between runs before it counts as stopped, a fail is FAIL or WARN)
+JOBS = [("kids-meter", 600, "fail"), ("kids-metering", 600, "fail"), ("kids-schedule", 600, "fail"),
+        ("kids-dnslog", 900, "fail"), ("kids-notify", 900, "fail"), ("kids-devicescan", 900, "warn"),
+        ("kids-services", 900, "warn"), ("kids-segwatch", 3600, "warn"),
+        ("kids-tor-sync", 3 * 86400, "warn"), ("kids-prune", 2 * 86400 + 3600, "warn"),
+        ("kids-iot-policy", 3600, "warn"), ("kids-summary", 2 * 86400, "warn"),
+        ("kids-weekly-digest", 8 * 86400, "warn")]
+WHAT = {"kids-meter": "Time is not being counted down",
+        "kids-metering": "Gaming and video limits are not being counted",
+        "kids-schedule": "Bedtimes are not being put on or lifted",
+        "kids-dnslog": "Lookups are not being recorded, so safety alerts cannot fire",
+        "kids-notify": "Alerts are not being sent to your phone"}
+for unit, max_gap, sev in JOBS:
+    rc, enabled = sysctl("is-enabled", f"{unit}.timer")
+    if rc != 0 or enabled.strip() not in ("enabled", "enabled-runtime"):
+        continue                       # not switched on here: nothing to expect of it
+    key = "job:" + unit
+    _, res = sysctl("show", f"{unit}.service", "-p", "Result", "--value")
+    _, trig = sysctl("show", f"{unit}.timer", "-p", "LastTriggerUSec", "--timestamp=unix", "--value")
+    _, active = sysctl("is-active", f"{unit}.timer")
+    last = None
+    if trig.startswith("@"):
+        try: last = int(trig[1:])
+        except ValueError: last = None
+    why = WHAT.get(unit, f"{unit} is not doing its job")
+    if active.strip() != "active":
+        checks[key] = (sev, f"{why}: its timer is stopped", f"Start it with: sudo systemctl start {unit}.timer")
+    elif res and res not in ("success", ""):
+        checks[key] = (sev, f"{why}: its last run failed ({res})", f"See why with: journalctl -u {unit} -n 30")
+    elif last is not None and NOW - last > max_gap:
+        mins = int((NOW - last) / 60)
+        checks[key] = (sev, f"{why}: it last ran {mins} minutes ago", f"See why with: systemctl status {unit}.timer {unit}.service")
+    else:
+        checks[key] = ("ok", f"{unit} is running", "")
+
+# 3. Delivery. A route that keeps failing means nothing reaches a phone, and
+#    genkan-notify always exits 0, so systemd never notices.
+try:
+    for name, err in psql("""SELECT name, COALESCE(last_error,'') FROM notify_routes
+                              WHERE enabled AND last_error_at IS NOT NULL
+                                AND last_error_at > COALESCE(last_ok_at, '-infinity'::timestamptz)
+                                AND last_error_at < now() - interval '30 minutes'"""):
+        checks["notify:" + name] = ("fail", f"Alerts are not reaching '{name}'",
+                                    f"Its last send failed: {err[:200]}. Fix it on the Notifications page, or: genkan-notify test {name}")
+except Exception:
+    pass                               # no notify tables here: genkan-health says so
+
+# 4. A copy of the data. Nothing backs up on a schedule; the upgrade snapshots
+#    are the only copies unless the household made its own.
+newest = 0
+for pat in E["GENKAN_BACKUP_GLOBS"].split():
+    for f in glob.glob(pat):
+        try: newest = max(newest, os.path.getmtime(f))
+        except OSError: pass
+if not newest:
+    checks["watch:backup"] = ("warn", "There is no copy of Genkan's database",
+                              "Nothing backs it up on a schedule. docs/OPERATIONS.md, 'Backing up and restoring', has a one-line nightly backup.")
+elif NOW - newest > 30 * 86400:
+    checks["watch:backup"] = ("warn", f"The newest copy of Genkan's database is {int((NOW - newest) / 86400)} days old",
+                              "docs/OPERATIONS.md, 'Backing up and restoring', has a one-line nightly backup.")
+else:
+    checks["watch:backup"] = ("ok", "A recent copy of the database exists", "")
+
+# ---- compare with last time, decide, record --------------------------------
+try:
+    prev = {r[0]: r for r in psql("""SELECT check_key, status, streak::text,
+              COALESCE(extract(epoch FROM alerted_at)::bigint::text,''), COALESCE(headline,'') FROM watch_state""")}
+except Exception as e:
+    log("error", where="read-state", error=str(e))
+    sys.exit(1)
+
+stmts, raised, cleared = [], [], []
+FAIL_RUNS = int(E["WATCH_FAIL_RUNS"])
+for key, (st, head, detail) in checks.items():
+    p = prev.get(key)
+    if p and p[1] == st:
+        streak = int(p[2]) + 1
+        alerted = int(p[3]) if p[3] else None
+        stmts.append(f"UPDATE watch_state SET streak=streak+1, headline={lit(head)}, detail={lit(detail)}, updated=now() WHERE check_key={lit(key)};")
+    else:
+        streak, alerted = 1, None
+        if p:
+            log("change", check=key, **{"from": p[1], "to": st}, headline=head)
+            # Back to normal, said only about something that was alerted on.
+            if p[1] == "fail" and p[3] and st != "fail":
+                cleared.append((key, p[4] or head))
+        stmts.append(f"""INSERT INTO watch_state(check_key,status,since,streak,headline,detail,alerted_at,updated)
+            VALUES ({lit(key)},{lit(st)},now(),1,{lit(head)},{lit(detail)},NULL,now())
+            ON CONFLICT (check_key) DO UPDATE SET status=EXCLUDED.status, since=now(), streak=1,
+              headline=EXCLUDED.headline, detail=EXCLUDED.detail, alerted_at=NULL, digested_at=NULL, updated=now();""")
+    if st == "fail" and streak >= FAIL_RUNS and (alerted is None or NOW - alerted > 86400):
+        raised.append(key)
+        text = f"{head}. {detail}".strip()
+        if alerted is not None: text = "Still not fixed: " + text
+        stmts.append(f"INSERT INTO alerts(severity, category, detail) VALUES ('urgent','watch',{lit(text[:2000])});")
+        stmts.append(f"UPDATE watch_state SET alerted_at=now() WHERE check_key={lit(key)};")
+        log("alert", check=key, severity="urgent", headline=head, repeat=alerted is not None)
+for key, head in cleared:
+    stmts.append(f"INSERT INTO alerts(severity, category, detail) VALUES ('warn','watch-clear',{lit(('Cleared: ' + head)[:2000])});")
+    log("alert", check=key, severity="warn", headline="cleared: " + head)
+# A check that has not been reported for a week (a timer since switched off)
+# is forgotten, so it can never be "still failing" from beyond the grave.
+stmts.append("DELETE FROM watch_state WHERE updated < now() - interval '7 days';")
+stmts.append("UPDATE watch_runs SET last_run=now();")
+try:
+    psql("BEGIN;\n" + "\n".join(stmts) + "\nCOMMIT;")
+except Exception as e:
+    log("error", where="write-state", error=str(e))
+    sys.exit(1)
+
+counts = {s: sum(1 for v in checks.values() if v[0] == s) for s in ("ok", "warn", "fail")}
+log("run", checks=len(checks), **counts, raised=raised, cleared=[k for k, _ in cleared])
+# The heartbeat the dashboard footer reads. If this stops being written, the
+# footer says the watch has stopped, which is the one thing it cannot alert on.
+try:
+    tmp = E["GENKAN_WATCH_FILE"] + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"last_run": datetime.now(timezone.utc).isoformat(timespec="seconds"), **counts}, f)
+    os.replace(tmp, E["GENKAN_WATCH_FILE"])
+except OSError:
+    pass
+PY

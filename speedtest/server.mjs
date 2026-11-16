@@ -6,9 +6,18 @@
 //
 //   GET  /          the test page
 //   GET  /ping      204, timing beacon
-//   GET  /download  endless incompressible stream; client aborts when done
-//   POST /upload    discards body, returns { bytes }
+//   GET  /download  incompressible stream; client aborts when done (60 s at most)
+//   POST /upload    discards body, returns { bytes } (60 s at most)
 //   GET  /info      { serverHost, serverIp, clientIp, direct }
+//   GET  /internet  the box's own download speed, measured at most every two minutes
+//
+// LIMITS (2026-10-16). Every device on the island can reach this, including
+// one that is out of time or in bed, and none of it asked who was calling.
+// /internet made the gateway fetch 25 MB from the internet per request, so a
+// loop on a cut-off tablet could spend the household's whole connection. Now
+// one fetch at a time and one per two minutes, with everyone in between given
+// the last answer; a stream ends after 60 seconds (the page's longest test is
+// 40); and the server holds at most 32 connections.
 //
 // Runs as the genkan-speedtest container, on the island (see compose.yaml).
 // Genkan speed test. Runs ON THE ISLAND, so any device can use it: a kid's
@@ -29,6 +38,9 @@ const BIND = process.env.BIND || "0.0.0.0";   // island-facing in the container
 const PORT = Number(process.env.PORT || 8877);
 // Where the gateway downloads from when measuring the internet leg.
 const UPSTREAM = process.env.UPSTREAM_TEST_URL || "https://speed.cloudflare.com/__down?bytes=25000000";
+const INTERNET_EVERY_MS = Number(process.env.SPEEDTEST_INTERNET_EVERY_S || 120) * 1000;
+const STREAM_MAX_MS = Number(process.env.SPEEDTEST_STREAM_MAX_S || 60) * 1000;
+const MAX_CONNECTIONS = Number(process.env.SPEEDTEST_MAX_CONNECTIONS || 32);
 const CHUNK = randomBytes(4 * 1024 * 1024); // incompressible 4 MB
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8">
@@ -406,6 +418,35 @@ fetch("/info").then(function(r){ return r.json(); }).then(function(i){
 });
 </script></body></html>`;
 
+// The box's own download speed. One fetch at a time: a request that arrives
+// while one is running shares its answer, and for two minutes after one
+// starts, everybody gets the last answer (marked cached, with its age).
+let internetRun = null;
+const lastInternet = { started: 0, result: null };
+function measureInternet() {
+  return new Promise((done) => {
+    const started = Date.now();
+    let bytes = 0;
+    const finish = (err) => {
+      const secs = (Date.now() - started) / 1000;
+      done({
+        mbps: secs > 0.2 && bytes > 0 ? +(bytes * 8 / secs / 1e6).toFixed(1) : null,
+        bytes, seconds: +secs.toFixed(2),
+        error: err ? String(err.message || err) : null, at: Date.now(),
+      });
+    };
+    import(UPSTREAM.startsWith("http:") ? "node:http" : "node:https").then(({ default: h }) => {
+      const rq = h.get(UPSTREAM, { timeout: 20000 }, (up) => {
+        up.on("data", (c) => { bytes += c.length; });
+        up.on("end", () => finish(null));
+        up.on("error", finish);
+      });
+      rq.on("timeout", () => { rq.destroy(); finish(null); });
+      rq.on("error", finish);
+    }).catch(finish);
+  });
+}
+
 const server = createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   if (req.method === "GET" && url.pathname === "/") {
@@ -428,39 +469,38 @@ const server = createServer((req, res) => {
   // This is the second leg: it tells a parent whether the limit is their
   // connection rather than their wifi or this box.
   if (url.pathname === "/internet") {
-    const started = Date.now();
-    let bytes = 0;
-    const finish = (err) => {
-      const secs = (Date.now() - started) / 1000;
+    const asked = Date.now();
+    const reply = ({ at, ...r }) => {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      res.end(JSON.stringify({
-        mbps: secs > 0.2 && bytes > 0 ? +(bytes * 8 / secs / 1e6).toFixed(1) : null,
-        bytes, seconds: +secs.toFixed(2),
-        error: err ? String(err.message || err) : null,
-      }));
+      res.end(JSON.stringify({ ...r, cached: at < asked, age_s: Math.max(0, Math.round((Date.now() - at) / 1000)) }));
     };
-    import("node:https").then(({ default: https }) => {
-      const rq = https.get(UPSTREAM, { timeout: 20000 }, (up) => {
-        up.on("data", (c) => { bytes += c.length; });
-        up.on("end", () => finish(null));
-        up.on("error", finish);
-      });
-      rq.on("timeout", () => { rq.destroy(); finish(null); });
-      rq.on("error", finish);
-    }).catch(finish);
+    if (internetRun) { internetRun.then(reply); return; }
+    if (lastInternet.result && asked - lastInternet.started < INTERNET_EVERY_MS) { reply(lastInternet.result); return; }
+    lastInternet.started = asked;
+    internetRun = measureInternet().then(r => { lastInternet.result = r; internetRun = null; return r; });
+    internetRun.then(reply);
     return;
   }
 
   if (req.method === "GET" && url.pathname === "/download") {
     res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
-    const pump = () => { let ok = true; while (ok && !res.destroyed) ok = res.write(CHUNK); };
+    const stop = Date.now() + STREAM_MAX_MS;
+    const pump = () => {
+      let ok = true;
+      while (ok && !res.destroyed) {
+        if (Date.now() > stop) { res.end(); return; }
+        ok = res.write(CHUNK);
+      }
+    };
     res.on("drain", pump);
     req.on("close", () => res.destroy());
     return pump();
   }
   if (req.method === "POST" && url.pathname === "/upload") {
     let bytes = 0;
+    const cut = setTimeout(() => req.destroy(), STREAM_MAX_MS);
     req.on("data", (c) => { bytes += c.length; });
+    req.on("close", () => clearTimeout(cut));
     req.on("end", () => {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify({ bytes }));
@@ -470,4 +510,5 @@ const server = createServer((req, res) => {
   }
   res.writeHead(404); res.end();
 });
+server.maxConnections = MAX_CONNECTIONS;
 server.listen(PORT, BIND, () => console.log(`speedtest on http://${BIND}:${PORT}`));

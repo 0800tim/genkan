@@ -37,7 +37,8 @@ Four checks, about thirty seconds.
     docker ps --filter name=genkan                 # gateway, adguard, portal, speedtest: all Up
     docker logs --tail 20 genkan-gw                # the gateway's own account of itself
     genkan allow-status                            # the safety net and reading list have addresses in them
-    systemctl list-timers 'kids-*'                 # six timers, all waiting, none failed
+    systemctl list-timers 'kids-*'                 # twelve timers, all waiting, none failed
+    genkan-watch status                            # anything it has noticed, and since when
 
 Healthy gateway logs look like this:
 
@@ -57,15 +58,13 @@ just noisier than they should be. Tracked in DECISIONS.md.
 Then the deeper checks, when you have changed something or you want proof
 rather than reassurance:
 
-    sudo test/firewall-test.sh          # 46 checks, throwaway namespaces, no hardware
-    sudo test/container-test.sh         # 26 checks, the real image, containment proven
-    test/schema-test.sh                 # 88 checks, a fresh install into an empty database
-    test/db-role-test.sh                # 77 checks, the CLI's role cannot leave the database
-    test/alerts-test.sh                 # 15 checks, the safety alert path runs
-    test/tor-test.sh                    # 25 checks, the relay list reaches the firewall
-    ADGUARD_PASS=... test/adguard-test.sh
+    sudo test/firewall-test.sh          # throwaway namespaces, no hardware
+    sudo test/container-test.sh         # the real image, containment proven
+    test/schema-test.sh                 # a fresh install into an empty database
+    test/db-role-test.sh                # the CLI's role cannot leave the database
+    test/alerts-test.sh                 # the safety alert path runs
 
-docs/CLI.md lists all fifteen suites. Run them one at a time: several build a
+docs/CLI.md lists all twenty-two suites with their check counts. Run them one at a time: several build a
 throwaway database or a namespace with a fixed name, so two at once collide and
 report failures that are not real.
 
@@ -150,9 +149,19 @@ RestartSec=5
 WantedBy=default.target
 ```
 
+Whether or not DASH_TOKEN is set, a control POSTed from another web site is
+refused (since 2026-10-15): the dashboard checks the Origin and Sec-Fetch-Site
+headers a browser sends, so a page a parent happens to have open cannot press
+"unblock" on the dashboard behind their back. The CLI and curl send neither
+header and are unaffected. DASH_TOKEN is still worth setting: it is what stops
+another device on the tailnet, as opposed to another web site.
+`test/dashboard-auth-test.sh` proves both.
+
 Then `systemctl --user daemon-reload && systemctl --user enable --now
-kids-dashboard`. If you want it to survive a logout, `loginctl enable-linger
-$USER`.
+genkan-dashboard`. If you want it to survive a logout, `loginctl enable-linger
+$USER`. (The box this was written on calls its unit `kids-dashboard`, from
+before the rename; the commands elsewhere in this file use that name. Use
+whichever name you installed.)
 
 ---
 
@@ -180,7 +189,7 @@ raises a warning and starts the whole sequence again when it returns.
 
 ### The host-side units
 
-One service and seven timers enabled, two more installed and left off. That is
+One service and twelve timers enabled, two more installed and left off. That is
 the entire host footprint, besides the `genkan` scripts in `/usr/local/bin` and
 `/etc/kids-network/`.
 
@@ -194,13 +203,18 @@ the entire host footprint, besides the `genkan` scripts in `/usr/local/bin` and
 | `kids-dnslog.timer` | every 2 minutes | `genkan-dnslog`, then `genkan-alerts` as an `ExecStartPost` |
 | `kids-schedule.timer` | every minute | `genkan-schedule apply`: puts scheduled bedtimes on, and lifts them in the morning |
 | `kids-tor-sync.timer` | daily, with up to 2h jitter | `genkan-tor-sync sync`: fetches the relay list into the `tor_nodes` table. The gateway rebuilds the nft set from there. |
+| `kids-notify.timer` | every 2 minutes | `genkan-notify run`: sends any alert a parent has asked to hear about, by the routes set on the Notifications page |
+| `kids-prune.timer` | daily at 03:20, up to 10 minutes' jitter | `genkan-prune`: deletes rows older than the retention rules on the Settings page, audited |
+| `kids-watch.timer` | every 5 minutes | `genkan-watch`: runs `genkan-health`, checks every enabled job's last result and timer, failing notification routes and the age of the newest database copy. An urgent `watch` alert for what stays broken ten minutes, once, then at most daily. See docs/CLI.md |
+| `kids-watch-digest.timer` | daily at 07:30 | `genkan-watch digest`: one `watch-digest` alert listing what has been less than right for half an hour or more |
+| `kids-segwatch.timer` | every 10 minutes | `genkan-segwatch`: listens on the kids' wire for a second DHCP or DNS server, checks the card has a cable signal, and warns when a child's device turns up on the house network. It alerts; it never takes the island down |
 
-There is an eighth timer, `kids-iot-policy.timer`. `deploy.sh` installs it and
+There are two more. `kids-iot-policy.timer`: `deploy.sh` installs it and
 deliberately does **not** enable it, because the household IoT layer is switched
 on by hand after you have watched it in observe mode. See
 [HOUSEHOLD-SECURITY.md](HOUSEHOLD-SECURITY.md).
 
-And a ninth, `kids-summary.timer` (daily, 06:30), installed and likewise **not**
+And `kids-summary.timer` (daily, 06:30), installed and likewise **not**
 enabled. It runs `genkan-kid-summary`, the one worker that can make an outbound
 request: one compact brief per child for yesterday to Claude, through the
 Claude CLI signed in on this box (the same sign-in the agent that runs Genkan
@@ -255,7 +269,7 @@ nothing is left to lift it. Turn the child back on by hand (`genkan on <kid>`)
 before you disable it, or use `genkan schedule clear <kid>`, which lifts what it
 was holding as it goes.
 
-The timers stagger their first run after boot (60s, 90s, 2min, 3min) so they do
+The timers stagger their first run after boot (45 seconds to 10 minutes) so they do
 not all wake at once while the stack is still coming up.
 
 To see what one of them last did:
@@ -294,6 +308,47 @@ The lines worth knowing:
 | `reconciled kids_block -> N address(es)` | a child was switched on or off |
 | `safety net: N addresses loaded` | the help lines resolved and are in the firewall |
 | `reconcile ... database unreachable, keeping the existing set` | Postgres is down; the firewall holds its last known good state |
+
+### Why did a child's internet stop?
+
+`block_events` is the audit trail and it answers this in one query. **Read the
+`source` column, not the `action` column**: every stop is `off`, and the source
+is the whole story.
+
+    docker exec postgres psql -U postgres -d kids_network -c \
+      "SELECT ts, target_ref, action, source, actor FROM block_events
+        WHERE ts::date = CURRENT_DATE ORDER BY ts"
+
+| `source` | What actually happened |
+|---|---|
+| `meter` | their daily minutes ran out. The meter cut them. Give time, or let them earn it |
+| `schedule` | a bedtime started or ended, on its own |
+| `earn` | they passed a quiz or a job was approved, and came back on |
+| `agent` | a person typed it: `genkan off`, `genkan dinner`, the dashboard |
+
+Pair it with the state row, which says who is allowed to lift it:
+
+    ... -c "SELECT c.name, cs.category, cs.blocked, cs.set_by
+              FROM category_state cs JOIN children c ON c.id = cs.child_id
+             WHERE cs.blocked"
+
+`set_by` is the precedence rule in `DECISIONS.md`: earning lifts only
+`out-of-time`, a schedule lifts only `bedtime`, and an `agent` block is a
+parent's and only a parent lifts it.
+
+**Before 2026-09-10 the `meter` row did not exist.** The meter's cut called the
+same code path a parent does, so running out of time and a parent typing
+`genkan off` wrote byte-identical audit rows, and the log could not tell them
+apart. It was asked twice and could not be answered either time. If you are
+reading rows older than that date, an `agent` `off` may be either.
+
+One more thing that confuses this. When a child is cut off, **HTTPS sites fail
+instantly rather than showing the portal.** Genkan cannot serve a certificate
+for somebody else's domain, so `trademe.co.nz` just does not connect. The
+portal appears for plain HTTP and when the device's own captive-portal check
+fires. A child who says "nothing works" is describing the block working
+correctly. Send them to **http://genkan.home/**, which always answers, and they
+can earn their way back from there. `docs/KIDS-PORTAL.md` section 4 has the why.
 
 **AdGuard.** `docker logs genkan-adguard`, or its web UI on the host's loopback
 at `http://127.0.0.1:8853` (published loopback-only on purpose; reach it over
@@ -704,7 +759,11 @@ check for first. In order:
 - `out-of-time`: they have used the day's minutes. `genkan bonus <kid> <min>`,
   or they earn it back on the portal.
 - `over-budget` on one category: that category hit its daily cap.
-  `genkan grant <kid> <gaming|video> <min>`.
+  `genkan grant <kid> <gaming|video|social> <min>` gives extra minutes for
+  today only; tomorrow is back to normal with nothing to undo.
+  `genkan budget <kid> <category> <min|none>` changes the standing daily
+  limit, and `genkan unlimited <kid>` lifts every limit for the rest of today
+  (bedtime still applies).
 
 **2. Is the timer running?**
 
@@ -740,10 +799,43 @@ is still off, that is a reconcile problem, not a schedule problem:
 
 ---
 
+## The portal's own database role
+
+The kids' portal can connect as `kids_portal`, a role that can credit earned
+minutes but cannot change a bedtime, a child, a budget or where alerts go
+(docs/DATABASE.md, "Roles"). `config/db/grants.sql` creates it without a
+password, and until it has one the portal keeps using `kids_app`, exactly as
+before. To switch it on:
+
+    # 1. A password for the role (keep it; it goes in secrets.env next).
+    PW=$(openssl rand -base64 24 | tr -d '/+=' | head -c 32)
+    docker exec -i postgres psql -U postgres -c "ALTER ROLE kids_portal LOGIN PASSWORD '$PW'"
+
+    # 2. The portal's own address, beside the others in secrets.env.
+    echo "KIDS_PORTAL_DB_URL_DOCKER=postgres://kids_portal:$PW@postgres:5432/kids_network" >> secrets.env
+
+    # 3. deploy.sh copies it into portal.env and recreates the portal.
+    sudo ./deploy.sh
+
+    # 4. Check: the portal answers, and nothing was refused.
+    curl -s -o /dev/null -w '%{http_code}\n' http://192.168.60.1/    # from the island, or genkan-health
+    docker logs postgres --since 5m 2>&1 | grep 'permission denied'   # expect nothing
+
+Step 4's second line matters: the portal catches a refused query on some
+optional lines (the bedtime and dinner sentences) and simply leaves them out,
+so a missing grant shows up in the postgres log before it shows on a page. To
+go back, delete the line from secrets.env and run `sudo ./deploy.sh` again.
+
+The portal's environment is an allow-list either way: `deploy.sh` writes
+`portal.env` (mode 600, gitignored) with only `KIDS_DB_URL_DOCKER`,
+`KIDS_PORTAL_DB_URL_DOCKER` and `PORTAL_PREVIEW_TOKEN`, and the portal gets
+that file instead of secrets.env.
+
 ## Rotating the AdGuard password
 
 `deploy.sh` generates a real password on first deploy, writes the plaintext to
-`secrets.env` and seeds the bcrypt hash into `config/adguard/AdGuardHome.yaml`.
+`secrets.env` and seeds the bcrypt hash into `config/adguard/AdGuardHome.yaml.local`
+(gitignored; `config/adguard/seed.sh` writes it from the tracked template).
 After that, AdGuard owns its own config inside a Docker volume and rewrites it
 itself, so rotation is a two-place change.
 
@@ -767,11 +859,19 @@ itself, so rotation is a two-place change.
 
 Then check it took:
 
-    curl -fsS -u "admin:$NEW" http://127.0.0.1:8853/control/status >/dev/null && echo ok
+    # -K - reads the login from stdin, so the password is never on a command
+    # line, where every user on the box could read it in /proc.
+    curl -fsS -K - http://127.0.0.1:8853/control/status >/dev/null <<<"user = \"admin:$NEW\"" && echo ok
 
-Two things worth knowing. The seed file `config/adguard/AdGuardHome.yaml` is
-copied into the volume only on first boot and never read again, so editing it
-later changes nothing on a running box. And `secrets.env` is gitignored and
+The kids' portal is not handed the AdGuard password at all (compose.yaml blanks
+it, since 2026-10-16), so it needs no restart after a rotation.
+
+Two things worth knowing. The seed file `config/adguard/AdGuardHome.yaml.local`
+is copied into the volume only on first boot and never read again, so editing
+it later changes nothing on a running box. (Until 2026-10-20 the hash was
+written into the tracked `config/adguard/AdGuardHome.yaml`, which left the repo
+modified and `genkan-upgrade` refusing to run; the next deploy moves it out and
+puts the template back.) And `secrets.env` is gitignored and
 holds the plaintext: it is the file to protect, and the file to update if you
 ever restore a backup onto different hardware.
 
@@ -878,8 +978,10 @@ That is normal. To hand the space back to the disk today:
 It rewrites the table and locks it while it does, which on a family's
 database is seconds. Nothing runs it automatically.
 
-**What a prune cannot undo.** A deleted row is gone. Genkan keeps no copy and
-makes no backup of its own; the section below is the backup, and it is yours.
+**What a prune cannot undo.** A deleted row is gone. The only copies Genkan
+keeps itself are the snapshots an upgrade takes (below), so a row pruned since
+the last upgrade exists nowhere else. The section below is the backup, and it
+is yours.
 
 ## Backing up and restoring
 
@@ -936,6 +1038,48 @@ the database by `genkan-adguard apply`. If you want it anyway:
 
     docker run --rm -v genkan_adguard-conf:/c -v "$PWD:/out" debian:trixie-slim \
       tar czf /out/adguard-conf-$(date +%F).tgz -C /c .
+
+**4. What Genkan already keeps: the upgrade snapshots.** Every
+`genkan-upgrade apply` writes a snapshot before it changes anything, to
+`/var/lib/genkan/releases/<YYYYMMDD-HHMMSS>/`: the commit it came from, a
+plain SQL dump of the whole database (`db.sql.gz`, made with
+`pg_dump --clean --if-exists`), and its own copy of the rollback tool. The ten
+newest are kept (`GENKAN_KEEP_SNAPSHOTS`). See them with
+`genkan-rollback list` and `genkan-rollback show <id>`.
+
+To put the database back as it was at one of them:
+
+    sudo genkan-rollback to <id> --with-database
+
+That also puts the code back to that commit, re-runs `deploy.sh` and waits for
+`genkan-health`. Before it touches the database it writes the current one to
+`pre-restore-<time>.sql.gz` beside the snapshot, so a restore can itself be
+undone. It cannot bring back the AdGuard volumes, `config.env`,
+`secrets.env`, or anything that happened after the snapshot. To restore only
+the data, by hand, keeping the code you have:
+
+    gunzip -c /var/lib/genkan/releases/<id>/db.sql.gz \
+      | docker exec -i postgres psql -q -U postgres -d kids_network
+
+then re-run `config/db/grants.sql` as above. Use this only with a snapshot
+taken on the same schema as the code you are running.
+
+**Nothing backs up on a schedule.** A household that never upgrades has no
+copy at all until somebody makes one. A nightly dump is one line for root's
+crontab, kept for a fortnight:
+
+    15 3 * * * bash -o pipefail -c 'umask 077; f=/var/backups/genkan-$(date +\%F).sql.gz; docker exec postgres pg_dump -U postgres kids_network </dev/null | gzip > "$f.partial" && mv "$f.partial" "$f" && find /var/backups -name "genkan-*.sql.gz" -mtime +14 -delete || { rm -f "$f.partial"; exit 1; }'
+
+Until 2026-10-20 this line had two flaws worth knowing about if you copied it
+earlier. cron runs `/bin/sh`, which has no `pipefail`, so a failed `pg_dump`
+still left `gzip` writing a small, valid, empty file, and the prune ran: after a
+fortnight of failures every real copy was gone. And root's cron umask of 022
+left the copies, which hold your children's browsing history, readable by every
+user on the box. research/backup-plan-2026-10.md has a fuller job (a verified
+dump, AdGuard's config, a year of copies kept by date) and the restore drill.
+
+It is not installed by `deploy.sh`, because where your backups live, and how
+long, is your call. A copy on the same disk does not survive the disk.
 
 Backups belong on the same principle as everything else here: they are yours,
 they hold your children's browsing history, and they should never leave the
@@ -1008,6 +1152,20 @@ needs the internet back tonight, the honest fallback is to plug the kids'
 access point straight into your main router. You lose every control, nothing
 else breaks, and you can debug in the morning.
 
+**Remember to come back from that fallback.** Nothing reminds you. From about
+23:34 on 2026-09-30 the kids' access point was on the house network (whether
+by that fallback or by accident), and for more than two days the children had
+no filter, no budget, no bedtime and no safety alerts while every health check
+stayed green. The signs, in the order worth checking:
+
+    docker exec genkan-gw ip link show kids0          # NO-CARRIER means no cable signal
+    ip neigh show dev enp5s0 | grep -i <a child's MAC> # a child's device on the house side
+    genkan-health                                     # newer versions fail on no carrier
+
+and in the database, `SELECT max(ts) FROM dns_log` stuck hours or days in the
+past while the house is awake. To come back: the access point's cable into the
+USB adapter on the Genkan box, then `genkan ap-check`.
+
 To take Genkan down cleanly:
 
     docker compose --profile island down
@@ -1039,9 +1197,14 @@ If you use Tailscale, you can have a real certificate in one command:
 2. Run `tools/enable-https.sh`
 
 That fetches a Let's Encrypt certificate for your machine's tailnet name,
-stands up a Caddy front end on port 8443 that terminates TLS and proxies to
+stands up a Caddy front end on port 8444 that terminates TLS and proxies to
 the dashboard, and installs it as a user service. Tailscale renews the
-certificate automatically.
+certificate automatically. Caddy listens on this machine's tailnet address
+only (since 2026-10-16; before that it listened on every interface and the
+host firewall was the only thing in the way), so neither the house LAN nor the
+kids' wifi has an HTTPS port to reach. It needs `caddy` at `/usr/bin/caddy`, and
+Tailscale up, and refuses to run otherwise. If you set it up before
+2026-10-16, run it again.
 
 The dashboard stays private to your tailnet. It is deliberately NOT published
 through a public tunnel: this panel can switch a child's internet on and off,

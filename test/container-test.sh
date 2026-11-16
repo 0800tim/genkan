@@ -39,7 +39,7 @@ chk_not(){ eval "$2" >/dev/null 2>&1; local rc=$?
   else ok "$1"; fi; }
 KID="ip netns exec $KIDNS"
 cleanup(){
-  docker rm -f $C genkan-lst-test >/dev/null 2>&1
+  docker rm -f $C genkan-lst-test genkan-udp53-test >/dev/null 2>&1
   ip netns del $KIDNS 2>/dev/null
   ip link del vkid0 2>/dev/null
 }
@@ -135,6 +135,130 @@ chk "blocked kid still reaches a safety-net address" "tcp $INET443 443 3"
 docker exec $C nft flush set inet kids kids_allow
 docker exec $C nft delete element inet kids kids_block "{ 192.168.60.50 }"
 chk "unblocked kid gets the internet back" "tcp $INET443 443 3"
+
+echo; echo "Section 2b: the segment watch keeps listening after start-up"
+# The guard only listens at start-up. genkan-segwatch listens every ten
+# minutes on a running island and alerts. Against this test gateway and a
+# database of its own, never the household's.
+SWDB="genkan_segwatch_test_$$"
+docker exec -i postgres psql -U postgres -qc "CREATE DATABASE $SWDB;" >/dev/null 2>&1
+bash "$R/config/db/load.sh" "$SWDB" postgres >/dev/null 2>&1
+segwatch(){ GW_CONTAINER=$C GENKAN_DB=$SWDB GENKAN_DB_ROLE=postgres SEGWATCH_SECS=4 bash "$R/bin/genkan-segwatch" 2>&1; }
+swn(){ docker exec -i postgres psql -U postgres -d $SWDB -tAc "SELECT count(*) FROM alerts WHERE category='segment' AND severity='urgent'"; }
+o=$(segwatch)
+case "$o$(swn)" in *"quiet wire"*0) ok "a quiet running island raises nothing";; *) bad "quiet wire: $o / $(swn) alerts";; esac
+# A device with 8.8.8.8 baked in. DNS forcing sends the question to OUR
+# resolver, and the answer goes back out of kids0 with 8.8.8.8 as its source,
+# because that is who the device asked. That is our own reply, not a second
+# server. The listen's `not net <island>` is what keeps it quiet: pcap's `net`
+# matches EITHER end, so a packet to or from a child never counts. Narrowing it
+# to `not src net` would turn every such device into an urgent alert every ten
+# minutes (checked 2026-10-15: tcpdump does see "8.8.8.8.53 > 192.168.60.50").
+docker run -d --rm --name genkan-udp53-test --network container:$C python:3.12-alpine python3 -c "
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(('0.0.0.0',53))
+while True:
+    d,a=s.recvfrom(512); s.sendto(d[:2]+b'\\x81\\x80'+d[4:],a)" >/dev/null
+sleep 1
+$KID python3 -c "
+import socket,time
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(0.3)
+for _ in range(150):
+    try: s.sendto(b'\\x12\\x34\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x07example\\x03com\\x00\\x00\\x01\\x00\\x01',('8.8.8.8',53)); s.recvfrom(512)
+    except Exception: pass
+    time.sleep(0.15)
+" >/dev/null 2>&1 &
+SWDNS=$!
+sleep 1
+heard=$($KID timeout 2 python3 -c "
+import socket
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.settimeout(1.5)
+s.sendto(b'\\x55\\x55\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x01a\\x00\\x00\\x01\\x00\\x01',('8.8.8.8',53))
+d,a=s.recvfrom(512); print(a[0])" 2>/dev/null)
+o=$(segwatch)
+kill $SWDNS 2>/dev/null; wait $SWDNS 2>/dev/null
+docker rm -f genkan-udp53-test >/dev/null 2>&1
+[ "$heard" = 8.8.8.8 ] || bad "the forced-DNS stand-in did not answer as 8.8.8.8 (got '$heard'), so the next check proves nothing"
+[ "$(swn)" = 0 ] && ok "our own answer to a forced 8.8.8.8 question is not a second DNS server" \
+                 || bad "forced DNS reply raised a segment alert: $(swn) ($o)"
+# A DHCP server appears on the kids' side: the Deco on 2026-09-18.
+$KID python3 -c "
+import socket,time
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+s.bind(('192.168.60.50',67))
+for _ in range(40):
+    try: s.sendto(b'\\x02'+b'\\x00'*300,('255.255.255.255',68))
+    except Exception: pass
+    time.sleep(0.4)
+" >/dev/null 2>&1 &
+SWNOISE=$!
+sleep 1
+o=$(segwatch)
+[ "$(swn)" = 1 ] && ok "a second DHCP server on a running island raises an urgent alert" \
+                 || bad "rogue DHCP on a running island: $(swn) alerts ($o)"
+o=$(segwatch)
+[ "$(swn)" = 1 ] && ok "and hearing it again within the hour does not raise a second" || bad "segment alerts: $(swn)"
+chk "and the island stays up: the watch alerts, it does not pull the plug" "docker exec $C ip -4 addr show kids0 | grep -q 192.168.60.1"
+kill $SWNOISE 2>/dev/null; wait $SWNOISE 2>/dev/null
+# The same server on a child's laptop, sending as the gateway's own address.
+# Leaving out our replies by address alone let this answer the other children
+# unheard; the card's hardware address is what tells them apart.
+docker exec -i postgres psql -U postgres -d $SWDB -qc "DELETE FROM alerts WHERE category='segment'" >/dev/null 2>&1
+$KID python3 -c "
+import socket,time
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1)
+s.setsockopt(socket.SOL_IP,19,1)
+s.setsockopt(socket.SOL_SOCKET,25,b'vkid0')
+s.bind(('192.168.60.1',67))
+for _ in range(40):
+    try: s.sendto(b'\\x02'+b'\\x00'*300,('255.255.255.255',68))
+    except Exception: pass
+    time.sleep(0.4)
+" >/dev/null 2>&1 &
+SWNOISE=$!
+sleep 1
+o=$(segwatch)
+[ "$(swn)" = 1 ] && ok "a DHCP server on a child's device using the gateway's address is still heard" \
+                 || bad "rogue DHCP as the gateway's address: $(swn) alerts ($o)"
+kill $SWNOISE 2>/dev/null; wait $SWNOISE 2>/dev/null
+# A child's device turns up on the HOUSE network. Faked in a namespace of its
+# own: a dummy uplink with a neighbour entry carrying a child's device address.
+SWNS=genkan-swhouse
+ip netns del $SWNS 2>/dev/null; ip netns add $SWNS
+ip netns exec $SWNS ip link add house0 type dummy; ip netns exec $SWNS ip link set house0 up
+ip netns exec $SWNS ip addr add 192.0.2.1/24 dev house0
+docker exec -i postgres psql -U postgres -d $SWDB -qc "
+  INSERT INTO children(name,kind,policy_tier,active) VALUES('Kauri','child','standard',true);
+  INSERT INTO devices(child_id,mac,label,is_active) SELECT id,'fe:ed:00:aa:bb:01','tablet',true FROM children WHERE name='Kauri';" >/dev/null 2>&1
+hln(){ docker exec -i postgres psql -U postgres -d $SWDB -tAc "SELECT count(*) FROM alerts WHERE category='house-lan'"; }
+housewatch(){ ip netns exec $SWNS env UPLINK_IFACE=house0 GW_CONTAINER=$C GENKAN_DB=$SWDB GENKAN_DB_ROLE=postgres SEGWATCH_SECS=2 bash "$R/bin/genkan-segwatch" 2>&1; }
+o=$(housewatch)
+[ "$(hln)" = 0 ] && ok "no child's device on the house network, no warning" || bad "house-lan alerts with nobody there: $(hln)"
+ip netns exec $SWNS ip neigh add 192.0.2.50 lladdr fe:ed:00:aa:bb:01 dev house0 nud reachable
+o=$(housewatch)
+d=$(docker exec -i postgres psql -U postgres -d $SWDB -tAc "SELECT detail FROM alerts WHERE category='house-lan'")
+case "$(hln)|$d" in 1\|"Kauri's tablet is on the house network"*) ok "a child's device on the house network is named in a warning";;
+  *) bad "house-lan: $(hln) alerts, '$d' ($o)";; esac
+o=$(housewatch)
+[ "$(hln)" = 1 ] && ok "and it is not repeated every ten minutes" || bad "house-lan alerts: $(hln)"
+ip netns del $SWNS 2>/dev/null
+
+# The cable comes out: the 2026-09-30 outage. A dead card hears nothing, which
+# must not read as a quiet wire.
+gwn(){ docker exec -i postgres psql -U postgres -d $SWDB -tAc "SELECT count(*) FROM alerts WHERE category='gateway' AND detail LIKE '%no cable signal%'"; }
+$KID ip link set vkid0 down
+sleep 1
+o=$(segwatch)
+[ "$(gwn)" = 1 ] && ok "no cable signal raises an urgent alert, not a quiet wire" || bad "unplugged: $(gwn) alerts ($o)"
+o=$(segwatch)
+[ "$(gwn)" = 1 ] && ok "and it is not repeated every ten minutes" || bad "no-signal alerts: $(gwn)"
+$KID ip link set vkid0 up
+$KID ip route replace default via 192.168.60.1 2>/dev/null
+sleep 2
+docker exec -i postgres psql -U postgres -qc "DROP DATABASE IF EXISTS $SWDB;" >/dev/null 2>&1
 
 echo; echo "Section 3: replug resilience + segment guard refusal"
 # Rip the NIC out (simulates USB replug): kernel returns veth to host on ns delete.

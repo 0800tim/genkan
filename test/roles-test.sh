@@ -5,10 +5,18 @@
 # at 11pm, it turns it off for all the kids, including guests, but leaves the
 # adult guests streaming."
 #
-# It is hermetic. It creates its own people (prefixed rtest-) and its own
-# devices on unused addresses, asserts, then deletes every one of them and puts
-# the category blocks it touched back the way it found them. It never asserts
-# anything about the real family, so it is safe to run on a live box.
+# It is hermetic. It builds its own database, loads the real schema into it,
+# creates its own people (prefixed rtest-) and devices, asserts, and drops the
+# database. IT NEVER TOUCHES THE HOUSEHOLD DATABASE.
+#
+# It used to. It ran `off kids`, `dinner` and `house off` against the real
+# database with only the firewall half in a namespace, and the live gateway
+# rebuilds the real firewall from the real database every fifteen seconds. So
+# on 2026-10-03 at 02:31 a run really did cut the house (the live block set
+# went from 4 addresses to 35), and its restore put `blocked` back but not
+# `set_by`: two children's bedtimes came back labelled as a parent's block,
+# which the morning lift does not touch. Run in the evening, it would have cut
+# the family off and left two of them off in the morning.
 #
 # The firewall half runs in a throwaway network namespace with its own copy of
 # the kids_block set, so the live gateway is never written to. That also means
@@ -26,7 +34,9 @@ NS=genkan-roletest
 pass=0; fail=0
 ok(){  pass=$((pass+1)); printf '  \033[32mPASS\033[0m  %s\n' "$1"; }
 bad(){ fail=$((fail+1)); printf '  \033[31mFAIL\033[0m  %s\n' "$1"; }
-psql(){ docker exec -i postgres psql -U postgres -d kids_network -tAc "$1"; }
+DB="genkan_roles_test_$$"
+case "$DB" in kids_network) echo "REFUSING: never the household database"; exit 1;; esac
+psql(){ docker exec -i postgres psql -U postgres -d "$DB" -tAc "$1" </dev/null; }
 # want <label> <expected> <actual>
 want(){ if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: wanted [$2] got [$3]"; fi; }
 has(){    case " $3 " in *" $2 "*) ok "$1";; *) bad "$1: [$2] missing from [$3]";; esac; }
@@ -40,42 +50,25 @@ cat > "$WRAP" <<W
 #!/bin/sh
 exec ip netns exec $NS /usr/sbin/nft "\$@"
 W
-kn(){ NFT_DIRECT=1 NFT="$WRAP" bash "$KN" "$@"; }
+kn(){ NFT_DIRECT=1 NFT="$WRAP" GENKAN_DB="$DB" GENKAN_DB_ROLE=postgres PG_CONTAINER=postgres \
+      GW_CONTAINER=genkan-test-no-such-container ADGUARD_PASS="" bash "$KN" "$@"; }
 # What is in the block set right now. nft wraps a long element list over
 # several lines, so flatten it before reading it.
 blockset(){ ip netns exec $NS /usr/sbin/nft list set inet kids kids_block 2>/dev/null \
   | tr '\n' ' ' | sed -n 's/.*elements = { \(.*\) }.*/\1/p' | tr -d ','; }
 
 cleanup(){
-  psql "DELETE FROM device_state WHERE device_id IN
-        (SELECT id FROM devices WHERE mac::text LIKE 'fe:ed:%')" >/dev/null 2>&1
-  psql "DELETE FROM devices WHERE mac::text LIKE 'fe:ed:%'" >/dev/null 2>&1
-  psql "DELETE FROM children WHERE name LIKE 'rtest%'" >/dev/null 2>&1
-  # The whole-house cut, back exactly as it was found. It would expire on its
-  # own within the minute this test asks for, but a suite must not leave the
-  # house in a state it did not find it in even for that long.
-  [ -f "$HSNAP" ] && psql "$(cat "$HSNAP")" >/dev/null 2>&1
-  # Put the family's category blocks back exactly as they were.
-  [ -f "$SNAP" ] && psql "$(cat "$SNAP")" >/dev/null 2>&1
+  docker exec -i postgres psql -U postgres -qc "DROP DATABASE IF EXISTS $DB;" >/dev/null 2>&1
   ip netns del $NS 2>/dev/null
-  rm -f "$WRAP" "$SNAP" "$HSNAP"
+  rm -f "$WRAP"
 }
-SNAP=$(mktemp); HSNAP=$(mktemp)
 trap cleanup EXIT
 [ "$(id -u)" = 0 ] || { echo "run with sudo (it needs a network namespace)"; exit 1; }
-
-# Snapshot every current block as one restoring statement, before we touch it.
-psql "SELECT 'UPDATE house_state SET off_until='||
-  coalesce(quote_literal(off_until::text)||'::timestamptz','NULL')||
-  ', off_since='||coalesce(quote_literal(off_since::text)||'::timestamptz','NULL')||';'
-  FROM house_state" > "$HSNAP"
-
-psql "SELECT coalesce(
-  'UPDATE category_state SET blocked=false; '||string_agg(
-    format('UPDATE category_state SET blocked=true WHERE child_id=%s AND category=%L;',
-           child_id, category), ' '),
-  'UPDATE category_state SET blocked=false;')
-  FROM category_state WHERE blocked" > "$SNAP"
+docker exec -i postgres psql -U postgres -qc "CREATE DATABASE $DB;" >/dev/null 2>&1 \
+  || { echo "could not create a test database"; exit 1; }
+docker exec -i postgres psql -U postgres -qc "ALTER DATABASE $DB SET timezone = 'Pacific/Auckland';" >/dev/null 2>&1
+out=$(bash "$R/config/db/load.sh" "$DB" postgres 2>&1)
+case "$out" in *FAILED*) echo "the schema did not load:"; printf '%s\n' "$out" | grep FAILED; exit 1;; esac
 
 ip netns del $NS 2>/dev/null
 ip netns add $NS
@@ -86,7 +79,7 @@ ip netns exec $NS /usr/sbin/nft add set inet kids kids_allow "{ type ipv4_addr; 
 # --- the household ---------------------------------------------------------
 echo
 echo "Setting up: two household kids, a visiting kid, a visiting grandparent, a household adult"
-mkperson(){ bash "$KN" person add "$1" "$2" >/dev/null; }
+mkperson(){ kn person add "$1" "$2" >/dev/null; }
 mkdev(){ # mac ip owner label class
   psql "INSERT INTO devices(mac,label,reserved_ip,kind,category,is_active,last_seen,child_id)
         VALUES('$1','$4','$2','phone','$5',true,now(),
@@ -271,6 +264,38 @@ SET=$(blockset)
 hasnt "resume brings the lounge TV back"       192.168.60.219 "$SET"
 want  "and nothing is left cut in the database" "0" \
       "$(psql "SELECT count(*) FROM blocked_device_ips WHERE ip='192.168.60.219'")"
+
+# --- 4a+. dinner is a clock, not a block on anybody --------------------------
+# It used to write a parent's block onto every child, so it never ended by
+# itself, and pressed during a bedtime it relabelled the bedtime (which the
+# morning lift then skipped), while resume switched the child back on at night.
+echo
+echo "4a+. Dinner lifts itself, and cannot end a bedtime"
+psql "INSERT INTO category_state(child_id,category,blocked,set_by)
+      SELECT id,'internet',true,'bedtime' FROM children WHERE name='rtestKid2'
+      ON CONFLICT (child_id,category) DO UPDATE SET blocked=true, set_by='bedtime'" >/dev/null
+kn dinner 30 >/dev/null 2>&1
+want "dinner writes no block against a child" "0" \
+     "$(psql "SELECT count(*) FROM category_state cs JOIN children c ON c.id=cs.child_id WHERE c.name='rtestKid' AND cs.blocked")"
+want "and leaves a bedtime labelled as a bedtime" "bedtime" \
+     "$(psql "SELECT set_by FROM category_state cs JOIN children c ON c.id=cs.child_id WHERE c.name='rtestKid2' AND cs.category='internet'")"
+has  "the household kid is cut while it runs" 192.168.60.211 "$(psql "SELECT string_agg(ip,' ') FROM blocked_device_ips WHERE why='dinner'")"
+want "it runs for the minutes asked for" "30" "$(psql "SELECT minutes_left FROM dinner_status")"
+kn resume >/dev/null 2>&1
+SET=$(blockset)
+hasnt "resume brings the household kid back" 192.168.60.211 "$SET"
+has   "but resume does NOT end a child's bedtime" 192.168.60.212 "$SET"
+want  "and the bedtime is still a bedtime" "true/bedtime" \
+      "$(psql "SELECT blocked::text||'/'||set_by FROM category_state cs JOIN children c ON c.id=cs.child_id WHERE c.name='rtestKid2' AND cs.category='internet'")"
+kn dinner 30 >/dev/null 2>&1
+psql "UPDATE dinner_state SET off_until=now()-interval '1 second'" >/dev/null
+want "when its time is up it lifts itself, with nobody pressing anything" "0" \
+     "$(psql "SELECT count(*) FROM blocked_device_ips WHERE why='dinner'")"
+kn dinner 9999 >/dev/null 2>&1
+want "a dinner is a meal, not an evening: capped at four hours" "240" "$(psql "SELECT minutes_left FROM dinner_status")"
+kn resume >/dev/null 2>&1
+psql "UPDATE category_state SET blocked=false, set_by='reset' WHERE child_id=(SELECT id FROM children WHERE name='rtestKid2')" >/dev/null
+ip netns exec $NS /usr/sbin/nft delete element inet kids kids_block "{ 192.168.60.212 }" 2>/dev/null
 
 # --- 4b. the whole-house cut -----------------------------------------------
 echo

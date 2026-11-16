@@ -55,11 +55,14 @@ that fails.
    - every script has to be valid.
    If any of these fail, **nothing changes** and you will not notice there
    was an update.
-3. **Snapshots** everything needed to undo it: a full database backup, the
-   exact version you are on, and any edits you have made to this box. The
-   snapshot also gets its own copy of the rollback tool, because if the new
-   version is broken enough to fail, its own rollback tool is not the thing
-   to trust.
+3. **Snapshots** everything needed to undo it: a full database backup
+   (`/var/lib/genkan/releases/<id>/db.sql.gz`, the ten newest kept), the exact
+   version you are on, and its own copy of the rollback tool, because if the
+   new version is broken enough to fail, its own rollback tool is not the
+   thing to trust. **Edits you have made to this box** are saved with
+   `tools/worktree-snapshot.sh`, and then the update **stops**: it will not
+   overwrite uncommitted work unless you commit it or re-run with
+   `--allow-dirty`.
 4. **Installs** the new version and restarts the stack (this is `deploy.sh`,
    the same thing a first install runs).
 5. **Checks your household is actually working**: containers up, firewall
@@ -139,7 +142,9 @@ Read this part before you need it.
   `deploy.sh`, so the containers, the firewall, the commands in
   `/usr/local/bin` and the background jobs all go back with it.
 - **Put the database back**, if you ask for it with `--with-database`, to
-  exactly how it was when the snapshot was taken.
+  exactly how it was when the snapshot was taken. It first writes the
+  database as it is now to `pre-restore-<time>.sql.gz` beside the snapshot,
+  so the restore can itself be undone.
 - **Protect edits you made by hand.** Uncommitted changes on the box are
   snapshotted to a separate git ref before anything happens
   (`tools/worktree-snapshot.sh list`), and an upgrade refuses to overwrite

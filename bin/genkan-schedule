@@ -13,7 +13,8 @@
 #   genkan-schedule enable|disable <kid> keep the times, stop or start them firing
 #   genkan-schedule extend <kid> <min>   tonight only, no schedule edited
 #   genkan-schedule holiday <from> <to> [name]   no bedtimes between those dates
-#   genkan-schedule holiday late <from> <to> <min> [name]   bedtime N minutes later
+#   genkan-schedule holiday late <from> <to> <min> [name] [kid]  bedtime N min later
+#                                        (no kid = the whole house)
 #   genkan-schedule holiday clear        end every override window now
 #
 # <days> is school | weekend | every | a list like 0,1,2,3,4 (0=Sunday).
@@ -42,7 +43,7 @@ set -euo pipefail
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 psqlq(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 # Same gates as bin/kidnet. Every value that reaches SQL passes one of these.
 ck_name(){ [[ "$1" =~ ^[A-Za-z0-9_-]{1,32}$ ]] || { echo "genkan-schedule: bad name '$1'" >&2; exit 1; }; }
@@ -127,6 +128,17 @@ apply(){
        AND st.asserted_ts IS NOT NULL
        AND st.released_key IS DISTINCT FROM l.window_key
        AND COALESCE(cs.blocked,false) = false
+       -- Only a PARENT's 'on' is a release (DECISIONS.md: a safety rule that
+       -- protects a parent's decision must check that the decision was a
+       -- parent's). This used to test the negative, anything but
+       -- 'schedule-lifted', which was the fix for the extension that gave a
+       -- child the whole night (2026-09-23). But a child who was out of time
+       -- when the window opened is not asserted (the row was already blocked),
+       -- and at midnight the meter lifts out-of-time with set_by='new-day':
+       -- that was counted as a release, and the child was online until
+       -- morning. A quiz passed during bedtime ('earned-back') did the same.
+       -- A parent's 'on' writes 'agent', and only that holds (2026-10-21).
+       AND cs.set_by = 'agent'
     ON CONFLICT (child_id, schedule_id, category) DO UPDATE
        SET released_key=EXCLUDED.released_key, released_ts=now(), last_run=now()
     RETURNING 1
@@ -340,9 +352,20 @@ case "${1:-apply}" in
       clear) psqlq "UPDATE schedule_overrides SET enabled=false WHERE enabled"
              apply; echo "genkan-schedule: override windows ended, normal bedtimes from now";;
       late)  ck_date "${3:?from}"; ck_date "${4:?to}"; ck_int "${5:?minutes}"; ck_text "${6:-later nights}"
+             # An override may name ONE child, or nobody and mean the house.
+             # schedule_overrides.child_id has always been nullable and the
+             # window function has always honoured it; only this line insisted
+             # on NULL. So the school holidays could not be granted to the
+             # eleven year old without also moving the sixteen year old's
+             # eleven o'clock, which is not a thing a parent asks for.
+             ov_cid=NULL
+             if [ -n "${7:-}" ]; then
+               ov_cid=$(tid "$7"); [ -n "$ov_cid" ] || { echo "genkan-schedule: nobody called '$7'"; exit 1; }
+               ck_int "$ov_cid"
+             fi
              psqlq "INSERT INTO schedule_overrides(child_id,name,starts,ends,mode,shift_min,set_by)
-                    VALUES(NULL,'${6:-later nights}','$3','$4','late',${5},'cli')"
-             apply; echo "genkan-schedule: bedtimes start ${5} min later from $3 to $4";;
+                    VALUES($ov_cid,'${6:-later nights}','$3','$4','late',${5},'cli')"
+             apply; echo "genkan-schedule: ${7:-everyone}'s bedtimes start ${5} min later from $3 to $4";;
       "")    echo "usage: genkan-schedule holiday <from> <to> [name] | holiday late <from> <to> <min> [name] | holiday clear"; exit 1;;
       *)     ck_date "${2}"; ck_date "${3:?to}"; ck_text "${4:-school holidays}"
              psqlq "INSERT INTO schedule_overrides(child_id,name,starts,ends,mode,set_by)

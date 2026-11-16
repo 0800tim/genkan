@@ -37,8 +37,12 @@ set -uo pipefail
 # Run by hand as often as by a caller that already has the environment, so it
 # reads the household's own gitignored secrets when AdGuard's password is not
 # already set. Same pattern as bin/genkan-kid-summary.
+# Only for the household's own database. A caller pointed at any other one is a
+# test or a copy, and pairing it with the household's real AdGuard would pin
+# that database's devices into the family's DHCP. test/verbs-test.sh's first
+# draft reached the real AdGuard this way (reads only, checked 2026-10-17).
 ROOT="${GENKAN_ROOT:-/srv/projects/internal/kids-network}"
-if [ -z "${ADGUARD_PASS:-}" ] && [ -f "$ROOT/secrets.env" ]; then
+if [ -z "${ADGUARD_PASS:-}" ] && [ -f "$ROOT/secrets.env" ] && [ "${GENKAN_DB:-kids_network}" = kids_network ]; then
   set -a; . "$ROOT/secrets.env"; set +a
 fi
 : "${ADGUARD_URL:=http://127.0.0.1:8853}" "${ADGUARD_USER:=admin}"

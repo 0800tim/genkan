@@ -117,6 +117,18 @@ because a PIN a child holds is a PIN their siblings will eventually know. It
 raises the effort; it does not create certainty, and the docs should not
 pretend otherwise.
 
+### What the portal does with a claim, as built
+
+- **A claim without a PIN grants nothing until a parent confirms it**, on the
+  portal as well as the firewall. Until 2026-10-15 the portal took a pending
+  device for the child it named, so a device claimed as a sibling opened the
+  sibling's page, history and goals at once and could claim jobs in their
+  name. It now says it is waiting for a grown-up, and nothing else.
+- **A claim PIN cannot be found by trying them all.** Ten wrong PINs from one
+  address in a quarter of an hour, and even the right one waits, the same
+  limit as signing in. Every wrong try is still recorded for a parent to see.
+  test/portal-test.sh section 9 proves both.
+
 ## Rollout
 
 Off by default. A household running happily today should not wake up to

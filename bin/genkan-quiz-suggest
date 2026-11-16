@@ -27,7 +27,10 @@ SELF="$(readlink -f "$0")"
 REPO="${GENKAN_REPO:-$(cd "$(dirname "$SELF")/.." && pwd)}"
 QUIZ_DIR="${QUIZ_DIR:-$REPO/portal/quizzes}"
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
-DB="${KIDS_DB:-kids_network}"
+# GENKAN_DB, as every other genkan tool spells it. This one read only KIDS_DB,
+# so a caller (a test, say) that set GENKAN_DB to a throwaway database was
+# briefed from the household's own. KIDS_DB still works.
+DB="${GENKAN_DB:-${KIDS_DB:-kids_network}}"
 DAYS=30
 TOP=10
 QUIET=0
@@ -49,7 +52,7 @@ command -v docker >/dev/null || { echo "genkan-quiz-suggest: needs docker to rea
 
 # Read only, and as kids_agent rather than the superuser: see config/db/grants.sql.
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB" -tAF$'\t' -c "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB" -tAF$'\t' -c "$1" </dev/null; }
 # A section that says something friendly when there is nothing in it yet. An
 # empty section is the normal state of a new install, not a fault.
 # An empty section and a broken section are different things, and saying
@@ -192,7 +195,9 @@ PY
 head2 "What they have been reading about"
 echo "  Domains their own devices looked up, leaving out anything Genkan already"
 echo "  files as a known service or a metered category. What is left is the"
-echo "  curiosity signal: sites they went to that nothing else explains."
+echo "  curiosity signal: sites they went to that nothing else explains. Anything"
+echo "  on the watch list (flag_domains) is left out as well: that is for a quiet"
+echo "  conversation at home, never a quiz topic or a paste into an AI."
 show "SELECT lpad(count(*)::text,5) || '  ' || dl.domain
         FROM dns_log dl JOIN devices d ON d.id = dl.device_id
        WHERE d.child_id = $CID AND dl.ts > now() - interval '$DAYS days'
@@ -200,6 +205,10 @@ show "SELECT lpad(count(*)::text,5) || '  ' || dl.domain
          AND COALESCE(dl.category,'other') IN ('other','unknown')
          AND NOT EXISTS (SELECT 1 FROM service_domains sd WHERE dl.domain LIKE '%' || sd.domain)
          AND NOT EXISTS (SELECT 1 FROM category_domains cd WHERE dl.domain LIKE '%' || cd.domain)
+         -- The watch list, matched the way genkan-report and the Week page match
+         -- it. Until 2026-10-20 a lookup the house treats as a care signal could
+         -- be handed to an agent as something to write a quiz about.
+         AND NOT EXISTS (SELECT 1 FROM flag_domains f WHERE dl.domain ILIKE '%' || f.pattern)
          AND dl.domain NOT LIKE '%.arpa' AND dl.domain NOT LIKE '%.local'
        GROUP BY dl.domain HAVING count(*) > 2
        ORDER BY count(*) DESC LIMIT $TOP" \

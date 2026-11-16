@@ -14,7 +14,15 @@ COMMENT ON COLUMN children.kind IS 'child | guest | adult';
 -- vocabulary that is actually enforced, and docs/HOUSEHOLD-ROLES.md for why.
 
 -- Readability alias for new code (reads only; writes still go to children).
-CREATE OR REPLACE VIEW people AS SELECT * FROM children;
+-- Only when there is none yet: schema-roles.sql replaces it with a wider one,
+-- and CREATE OR REPLACE cannot narrow a view, so re-running this file on a
+-- database that had already loaded schema-roles.sql failed (found 2026-10-17
+-- loading the schema again over a copy of a real household).
+DO $$ BEGIN
+  IF to_regclass('public.people') IS NULL THEN
+    CREATE VIEW people AS SELECT * FROM children;
+  END IF;
+END $$;
 
 -- Device discovery + ownership.
 -- A device first appears from a DHCP lease (MAC, hostname, IP), owned by nobody
@@ -26,11 +34,17 @@ ALTER TABLE devices ADD COLUMN IF NOT EXISTS notes text;
 ALTER TABLE devices ADD COLUMN IF NOT EXISTS first_seen timestamptz DEFAULT now();
 
 -- One row per device with owner + assignment status, for the dashboard and CLI.
-CREATE OR REPLACE VIEW device_roster AS
-SELECT d.id, d.label, d.hostname, d.mac::text AS mac, host(d.reserved_ip) AS ip,
-       d.kind AS device_kind, d.is_active, d.last_seen,
-       c.id AS person_id, c.name AS person, c.kind AS person_kind, c.policy_tier,
-       (c.id IS NULL) AS unassigned
-FROM devices d LEFT JOIN children c ON c.id = d.child_id;
+-- Only when there is none yet, for the same reason as people above:
+-- schema-devices.sql and schema-shared.sql replace it with wider ones.
+DO $$ BEGIN
+  IF to_regclass('public.device_roster') IS NULL THEN
+    CREATE VIEW device_roster AS
+    SELECT d.id, d.label, d.hostname, d.mac::text AS mac, host(d.reserved_ip) AS ip,
+           d.kind AS device_kind, d.is_active, d.last_seen,
+           c.id AS person_id, c.name AS person, c.kind AS person_kind, c.policy_tier,
+           (c.id IS NULL) AS unassigned
+    FROM devices d LEFT JOIN children c ON c.id = d.child_id;
+  END IF;
+END $$;
 
 GRANT SELECT ON people, device_roster TO kids_app;

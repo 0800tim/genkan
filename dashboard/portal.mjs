@@ -15,6 +15,7 @@ import { wordmarkSVG, KANJI_SVG, LOGO_CSS } from "./logo.mjs";
 // firewall from the database every few seconds, so an earned unblock takes
 // effect without the portal touching nft at all.
 import { createServer } from "node:http";
+import { gzipSync } from "node:zlib";
 import { readFileSync, readdirSync } from "node:fs";
 import { randomBytes, createHash } from "node:crypto";
 import path from "node:path";
@@ -26,6 +27,10 @@ import { BADGES, awardBadges, childBadges, boardEnabled, boardData, recordStudyV
 // practice rounds. A factory, because it needs page(), esc() and the shelf
 // from this file and this file needs it back.
 import { createLearn, kidYear, LEARN_CSS } from "./portal-learn.mjs";
+// Signing in with a PIN, and the child's own record. A factory for the same
+// reason createLearn is one: it needs page() and esc() from this file.
+import { createMe, ME_CSS } from "./portal-me.mjs";
+import { demoPostLimiter } from "./demo-limit.mjs";
 
 const DEMO = process.env.GENKAN_DEMO === "1";
 // The ?kid= override lets a parent see what a child sees. At home it is
@@ -45,9 +50,18 @@ const QUIZ_DAILY_CAP = Number(process.env.QUIZ_DAILY_CAP || 30);        // minut
 const MASTERY_BONUS = 5;                                                // perfect round
 // IN_CONTAINER is set by compose.yaml: containers reach Postgres by its
 // docker-network name, host processes via the published localhost port.
-const pool = new pg.Pool({ connectionString: process.env.IN_CONTAINER ? process.env.KIDS_DB_URL_DOCKER : process.env.KIDS_DB_URL });
+// The portal's own role (kids_portal, config/db/grants.sql) when the household
+// has given it a password and an address; until then the shared kids_app, as
+// before. The portal is the one thing the children's devices can reach, so the
+// less its database login can do, the better.
+const E = process.env;
+const pool = new pg.Pool({ connectionString: E.IN_CONTAINER
+  ? (E.KIDS_PORTAL_DB_URL_DOCKER || E.KIDS_DB_URL_DOCKER)
+  : (E.KIDS_PORTAL_DB_URL || E.KIDS_DB_URL) });
 const q = (t, p) => pool.query(t, p).then(r => r.rows);
-const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// The single quote too, as charts.mjs does: every attribute here is double
+// quoted today, and the next single-quoted one should not be a hole.
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 // ---- quiz banks: two shelves, one list ------------------------------------
 // Answers never leave the server, whichever shelf a bank came off.
@@ -83,11 +97,24 @@ function mergeBanks() {
     banks.set(id, b);
   }
 }
+// The validator's own rule (quiz-rules.mjs: a positive integer, and a pass
+// mark no higher than the round), so no bank it accepts is dropped here.
+const posIntOrAbsent = v => v === undefined || v === null || (Number.isInteger(v) && v > 0);
+export function fileBankNumbersOk(b) {
+  return ["questions_per_round", "pass_mark", "minutes_per_pass", "suggested_age_min"].every(k => posIntOrAbsent(b[k]))
+    && (b.pass_mark ?? 0) <= (b.questions_per_round ?? 10);
+}
 function loadFileBanks() {
   fileBanks.clear();
   for (const f of readdirSync(QUIZ_DIR).filter(f => f.endsWith(".json"))) {
     try {
       const b = JSON.parse(readFileSync(path.join(QUIZ_DIR, f), "utf8"));
+      // The numbers go straight into the study, quiz and result pages, and a
+      // file bank is whatever is in the folder: a database bank has int
+      // columns and a package passed the validator, but a file bank's
+      // pass_mark was printed as it came. So whole numbers in range, or the
+      // bank is not served at all, which the log says.
+      if (!fileBankNumbersOk(b)) { console.error(`quiz bank ${f}: skipped (its round numbers are not whole numbers in range)`); continue; }
       if (b.id && Array.isArray(b.questions) && b.questions.length >= 4 * (b.questions_per_round || 10)) fileBanks.set(b.id, b);
       else console.error(`quiz bank ${f}: skipped (shape/size)`);
     } catch (e) { console.error(`quiz bank ${f}: ${e.message}`); }
@@ -106,8 +133,15 @@ async function loadDbBanks(force) {
     const now = `${sig.banks}|${sig.t}|${sig.qs}|${sig.qt}`;
     if (!force && now === dbSig) return;
     dbSig = now;
-    const rows = await q(`SELECT id,title,emoji,suggested_age_min,minutes_per_pass,pass_mark,questions_per_round
-        FROM quiz_bank_summary WHERE active AND questions >= questions_per_round ORDER BY id`);
+    // subject and the years are where the Learning home files it; a database
+    // bank without them (or a database that has not had the 2026-10-20
+    // schema) sits under "any year", as before.
+    const rows = await q(`SELECT id,title,emoji,suggested_age_min,minutes_per_pass,pass_mark,questions_per_round,
+        subject,year_from,year_to,year_note
+        FROM quiz_bank_summary WHERE active AND questions >= questions_per_round ORDER BY id`)
+      .catch(() => q(`SELECT id,title,emoji,suggested_age_min,minutes_per_pass,pass_mark,questions_per_round
+        FROM quiz_bank_summary WHERE active AND questions >= questions_per_round ORDER BY id`));
+    for (const r of rows) for (const k of ["subject", "year_from", "year_to", "year_note"]) if (r[k] == null) delete r[k];
     const qs = await q(`SELECT bank_id,question_id,prompt,choices,answer_index,difficulty,explanation
         FROM quiz_bank_questions ORDER BY bank_id, seq, question_id`);
     const next = new Map();
@@ -164,6 +198,17 @@ async function earnSettings(childId) {
 const rounds = new Map();
 const newToken = () => randomBytes(16).toString("hex");
 setInterval(() => { const now = Date.now(); for (const [t, r] of rounds) if (r.expires < now) rounds.delete(t); }, 60_000).unref();
+// At most this many open rounds per child. Every quiz page a child opens holds a
+// round for 45 minutes, and opening one costs nothing, so a page left
+// refreshing in a loop used to grow the portal's memory without limit on a
+// box that is short of it. Twenty is far more tabs than any child keeps open;
+// opening a twenty-first expires that child's oldest round.
+const MAX_OPEN_ROUNDS = 20;
+function keepRound(token, round) {
+  const mine = [...rounds].filter(([, r]) => r.childId === round.childId);
+  for (const [t] of mine.slice(0, Math.max(0, mine.length - MAX_OPEN_ROUNDS + 1))) rounds.delete(t);
+  rounds.set(token, round);
+}
 
 // A device is WHO ITS IP SAYS IT IS. The ?kid= override is preview only: it is
 // honoured just when the source IP maps to no child (admin on the tailnet, or
@@ -173,11 +218,22 @@ setInterval(() => { const now = Date.now(); for (const [t, r] of rounds) if (r.e
 // absent from the household's own portal container, so a device on the island
 // cannot use the override at all, which is the point.
 const PREVIEW_TOKEN = process.env.PORTAL_PREVIEW_TOKEN || "";
-let PREVIEW_OK = false;
-async function whoIs(ip, override) {
+// previewOk is an argument, not a module variable. It used to be a variable set
+// at the top of each request and read here after an await, so a parent's
+// preview arriving in that gap lent its token to whatever request was waiting:
+// test/portal-test.sh saw 43 of 100 tokenless requests get the previewed child.
+async function whoIs(ip, override, previewOk) {
   // notes rides along for the Learning home, which reads "Year 7" out of it
   // when a household has written that there (portal-learn.mjs, kidYear).
-  const [byIp] = await q("SELECT c.id,c.name,c.age,c.notes FROM children c JOIN devices d ON d.child_id=c.id WHERE host(d.reserved_ip)=$1 LIMIT 1", [ip]);
+  // A device claimed without a PIN is bound to the child but stays nobody's
+  // until a parent confirms it: "the claim must grant nothing at all until a
+  // parent says yes" (doClaim, below). Until 2026-10-15 this lookup ignored
+  // claim_pending, so a device claimed as a sibling opened the sibling's page,
+  // history and goals, and could claim jobs in their name, straight away. The
+  // fallback is for a database that has never been given schema-claim.sql.
+  const [byIp] = await q(`SELECT c.id,c.name,c.age,c.notes FROM children c JOIN devices d ON d.child_id=c.id
+      WHERE host(d.reserved_ip)=$1 AND NOT COALESCE(d.claim_pending,false) LIMIT 1`, [ip])
+    .catch(() => q("SELECT c.id,c.name,c.age,c.notes FROM children c JOIN devices d ON d.child_id=c.id WHERE host(d.reserved_ip)=$1 LIMIT 1", [ip]));
   if (byIp) return { ...byIp, real: true };
   // The ?kid= override is a parent's preview, not something a device on the
   // island may use. Any unrecognised device could name any child and read
@@ -185,7 +241,7 @@ async function whoIs(ip, override) {
   // could see exactly how much time you had left, which is the sort of thing
   // siblings do. It now needs the preview token, which only the dashboard
   // holds, or the demo flag, where the household is invented anyway.
-  if (override && (DEMO || PREVIEW_OK)) {
+  if (override && (DEMO || previewOk)) {
     const [o] = await q("SELECT id,name,age,notes FROM children WHERE lower(name)=lower($1)", [override]);
     if (o) return { ...o, real: false };
   }
@@ -194,6 +250,16 @@ async function whoIs(ip, override) {
 async function status(childId) {
   const [rem] = await q("SELECT * FROM time_remaining WHERE child_id=$1", [childId]);
   const cats = await q("SELECT category,set_by FROM category_state WHERE child_id=$1 AND blocked", [childId]);
+  // The dinner pause and the whole-house cut write nothing against a child:
+  // they are a clock (schema-shared.sql 4 and 4b). So the page asks the
+  // firewall's own list whether this child's device is caught, and when it
+  // comes back. Caught, so a database without dinner_state still serves.
+  const pause = await q(`SELECT b.why,
+        CASE b.why WHEN 'dinner' THEN (SELECT off_until FROM dinner_state)
+                   ELSE (SELECT off_until FROM house_state) END AS until
+      FROM blocked_device_ips b JOIN devices d ON host(d.reserved_ip) = b.ip
+     WHERE d.child_id = $1 AND b.why IN ('dinner','house-off')
+     ORDER BY 2 DESC LIMIT 1`, [childId]).catch(() => []);
   // The slow lane, and how slow it is, so the page can say plainly what is
   // happening. Caught rather than joined: a box that has not been given
   // schema-slow.sql yet still serves the portal, it simply never mentions it.
@@ -219,7 +285,7 @@ async function status(childId) {
   // portal, it simply has nothing to say about bedtime.
   const [bed] = await q(`SELECT starts_at, ends_at, in_window, extended
                            FROM schedule_next WHERE child_id=$1`, [childId]).catch(() => []);
-  return { rem, cats, slow, slowKbit: Number(slowSet[0]?.rate_kbit || 0), tasks, claims, set, bed, quizEarnedToday: Number(quizToday[0]?.m || 0),
+  return { rem, cats, pause: pause[0] || null, slow, slowKbit: Number(slowSet[0]?.rate_kbit || 0), tasks, claims, set, bed, quizEarnedToday: Number(quizToday[0]?.m || 0),
            quiz: Object.fromEntries(quiz.map(r => [r.bank_id, r])),
            lastPassAt: Object.fromEntries(lastPass.map(r => [r.reason.slice(5), new Date(r.t).getTime()])) };
 }
@@ -236,6 +302,26 @@ async function ensureDay(childId) {
     FROM children c JOIN policies p ON p.tier=c.policy_tier WHERE c.id=$1
     ON CONFLICT DO NOTHING`, [childId]);
 }
+// Money is decided one request at a time for each child. Grading a round reads
+// the bank's cooldown and today's quiz total and then credits; claiming a job
+// checks "one go a day" and then inserts and credits. Each has database round
+// trips between the check and the write, so until 2026-10-15 two requests sent
+// together both passed the check and both paid: one bank in two tabs paid
+// twice, and nine banks at once went straight past the daily cap. The portal is
+// one process (its open rounds already live in its memory), so a queue per
+// child is enough. Same shape as the sign-in queue in portal-me.mjs.
+const moneyQueue = new Map();
+async function oneAtATime(childId, fn) {
+  const prev = moneyQueue.get(childId) || Promise.resolve();
+  let release;
+  const mine = new Promise(r => { release = r; });
+  const tail = prev.then(() => mine);
+  moneyQueue.set(childId, tail);
+  await prev;
+  try { return await fn(); }
+  finally { release(); if (moneyQueue.get(childId) === tail) moneyQueue.delete(childId); }
+}
+
 async function credit(childId, minutes, reason) {
   await ensureDay(childId);
   await q("UPDATE time_ledger SET bonus_min=bonus_min+$2 WHERE child_id=$1 AND day=CURRENT_DATE", [childId, minutes]);
@@ -394,17 +480,17 @@ h1{font-size:26px;margin:0 0 4px}.who{opacity:.85;font-size:14px;margin-bottom:8
 h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;opacity:.85;margin:0 0 10px}
 .qcard{display:flex;align-items:center;gap:12px;background:rgba(0,0,0,.22);border-radius:12px;padding:12px 14px;margin-bottom:8px;color:#fff;text-decoration:none}
 .qcard .e{font-size:26px}.qcard b{font-size:15px}.qcard .m{margin-left:auto;font-size:13px;opacity:.85;white-space:nowrap}
-.qcard.dim{opacity:.5}.small{font-size:12px;opacity:.75;line-height:1.6}
+.qcard.dim{opacity:.75}.small{font-size:13px;opacity:.85;line-height:1.6}
 .q{background:rgba(0,0,0,.22);border-radius:12px;padding:14px;margin-bottom:10px}
 .q p{margin:0 0 10px;font-size:16px}
-label{display:block;background:rgba(255,255,255,.08);border-radius:9px;padding:9px 12px;margin-bottom:6px;font-size:15px;cursor:pointer}
+label{display:block;background:rgba(255,255,255,.08);border-radius:9px;padding:13px 12px;margin-bottom:6px;font-size:15px;cursor:pointer}
 label:has(input:checked){background:rgba(255,255,255,.28)}
 input[type=radio]{margin-right:9px}
 button.go{width:100%;background:#4ade80;color:#14532d;border:0;font-weight:700;font-size:16px;padding:13px;border-radius:10px;cursor:pointer}
 .score{font-size:40px;font-weight:800;text-align:center}.msg{text-align:center;font-size:16px;margin:8px 0}
-a.back{color:#c4b5fd}.foot{margin-top:6px;font-size:12px;opacity:.7;line-height:1.6}
-.claimbtn{background:#c4b5fd;color:#312e81;border:0;border-radius:9px;padding:8px 12px;font-weight:600;cursor:pointer;font-size:13px}
-.pill{font-size:12px;background:rgba(255,255,255,.2);border-radius:9px;padding:4px 10px}
+a.back{color:#ddd6fe;display:inline-block;padding:13px 0}.small a.back,.meta a.back{display:inline;padding:0}.foot{margin-top:6px;font-size:12px;opacity:.7;line-height:1.6}
+.claimbtn{background:#c4b5fd;color:#312e81;border:0;border-radius:9px;padding:14px 14px;font-weight:600;cursor:pointer;font-size:14px}
+.pill{font-size:13px;background:rgba(0,0,0,.28);border-radius:9px;padding:4px 10px}
 .warm p{font-size:16px;line-height:1.55;margin:0 0 12px}.warm p:last-child{margin-bottom:0}
 .warm .lead{font-size:17px}.warm b{color:#fde68a}
 .helplines{background:rgba(0,0,0,.22);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.7}`;
@@ -420,28 +506,38 @@ const DEMO_NOTE = DEMO
      </div>`
   : "";
 const STUDY_CSS = `
-.qrow{display:flex;align-items:stretch;gap:8px}
-.qrow .qcard{flex:1}
+.qrow{display:flex;align-items:stretch;gap:8px;margin-bottom:8px}.qrow .qcard{margin-bottom:0}
+/* min-width:0 lets the card give way to Read up. Without it a long title
+   ("Astronomy and the Night Sky") held the card at its own width and pushed
+   Read up past the edge of the card on a phone. */
+.qrow .qcard{flex:1;min-width:0}.qrow .qcard b{min-width:0;overflow-wrap:break-word}
+/* On a phone the minutes go under the title, or a title like "United States,
+   Elementary and Middle School" is left about 75px and breaks mid-word. */
+@media (max-width:520px){
+  .qrow .qcard{display:grid;grid-template-columns:auto 1fr;column-gap:12px;row-gap:2px;align-content:center}
+  .qrow .qcard .e{grid-row:span 2;align-self:center}
+  .qrow .qcard .m{margin-left:0}
+}
 .study-link{flex:none;display:flex;align-items:center;padding:0 13px;border-radius:14px;
   background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.20);
   color:#fff;text-decoration:none;font-weight:600;font-size:14px;white-space:nowrap}
 .study-link:hover{background:rgba(255,255,255,.18)}
 .more-q{margin-top:8px}
-.more-q>summary{list-style:none;cursor:pointer;padding:10px 12px;border-radius:13px;
+.more-q>summary{list-style:none;cursor:pointer;padding:12px 12px;border-radius:13px;
   background:rgba(255,255,255,.08);border:1px dashed rgba(255,255,255,.28);
   font-weight:600;text-align:center}
 .more-q>summary::-webkit-details-marker{display:none}
 .more-q[open]>summary{margin-bottom:8px}
-.badge-teaser{display:inline-block;margin-top:10px;padding:7px 13px;border-radius:11px;
+.badge-teaser{display:inline-block;margin-top:10px;padding:13px 14px;border-radius:11px;
   background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);
   color:#fff;text-decoration:none;font-weight:600;font-size:14px}
 .badges{display:flex;flex-direction:column;gap:9px;margin-top:8px}
 .badge{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:13px;
   background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.16)}
-.badge.todo{opacity:.55}
+.badge.todo{opacity:.9;border-style:dashed}
 .badge .b-e{font-size:24px;flex:none}
 .badge .b-t{display:flex;flex-direction:column}
-.badge .b-t small{opacity:.8;font-size:13px;line-height:1.35}
+.badge .b-t small{opacity:.9;font-size:13px;line-height:1.35}
 .b-cat{padding:10px 0;border-bottom:1px solid rgba(255,255,255,.14)}
 .b-cat:last-of-type{border-bottom:0}
 .b-cat-t{font-size:12.5px;letter-spacing:.1em;text-transform:uppercase;opacity:.75}
@@ -461,7 +557,7 @@ const STUDY_CSS = `
 .rf p{margin:0 0 9px;line-height:1.55}
 .rf p:last-child{margin-bottom:0}
 .rf .rf-l{font-size:13.5px;opacity:.9}
-.rf .rf-l a{color:#c4b5fd;margin-right:12px;display:inline-block}
+.rf .rf-l a{color:#ddd6fe;margin-right:12px;display:inline-block;padding:13px 0}
 `;
 // Every portal page opens with the lockup, so the kid's side wears the same
 // face as everything else. Small and calm: this page is for reading.
@@ -499,10 +595,10 @@ if (DEMO) { loadDemoKids(); setInterval(loadDemoKids, 60_000).unref(); }
 const DEMO_BAR_CSS = `
 .demo-bar{max-width:520px;margin:0 auto 14px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;font:14px system-ui,sans-serif}
 .demo-bar .lbl{opacity:.8;margin-right:2px}
-.demo-bar a{display:inline-block;padding:7px 12px;border-radius:11px;color:#fff;text-decoration:none;font-weight:600;
+.demo-bar a{display:inline-block;padding:13px 12px;border-radius:11px;color:#fff;text-decoration:none;font-weight:600;
   background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22)}
-.demo-bar a.on{background:rgba(255,255,255,.30);border-color:rgba(255,255,255,.5)}
-.demo-bar a small{font-weight:400;opacity:.8;margin-left:5px}
+.demo-bar a.on{background:rgba(255,255,255,.22);border-color:rgba(255,255,255,.6)}
+.demo-bar a small{font-weight:400;opacity:.9;margin-left:5px;font-size:13px}
 .demo-bar a.learn{margin-left:auto;background:rgba(74,222,128,.18);border-color:rgba(74,222,128,.5)}`;
 function demoBar(ctx) {
   if (!DEMO || !demoKids.length) return "";
@@ -518,10 +614,11 @@ function demoBar(ctx) {
 }
 // ctx is optional: {kid, path} for the pages that know who they are for,
 // used only by the demo's switcher. Nothing at home reads it.
-const page = (body, ctx) => `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>${DEMO ? "Genkan demo" : "Genkan"}</title><style>${CSS}${STUDY_CSS}${LEARN_CSS}${LOGO_CSS}${LOCKUP_CSS}${DEMO_BAR_CSS}</style><div class="wrap">${DEMO_NOTE}${demoBar(ctx)}${LOCKUP}${body}</div>`;
+const page = (body, ctx) => `<!doctype html><html lang="en-NZ"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>${DEMO ? "Genkan demo" : "Genkan"}</title><style>${CSS}${STUDY_CSS}${LEARN_CSS}${LOGO_CSS}${LOCKUP_CSS}${DEMO_BAR_CSS}${ME_CSS}</style><div class="wrap">${DEMO_NOTE}${demoBar(ctx)}${LOCKUP}${body}</div>`;
 
 const learn = createLearn({ q, page, esc, banks, quizOn, quizMinutes, demo: DEMO });
+const me = createMe({ q, page, esc, demo: DEMO });
 // ---------------------------------------------------------------------------
 // Claiming a device
 // ---------------------------------------------------------------------------
@@ -565,6 +662,14 @@ async function doClaim(dev, ip, form) {
 
   if (child.claim_pin) {
     if (!pin) return claimPage(dev?.mac, ip, dev?.hostname, `${child.name} has a PIN. Put it in and tap your name again.`);
+    // Four digits are ten thousand guesses, and nothing stopped a device
+    // making all of them. Same limit as signing in (portal-me.mjs): ten wrong
+    // PINs from one address in a quarter of an hour, then even the right one
+    // waits. The wrong tries are already in device_claims for a parent to see.
+    const [f] = await q(`SELECT count(*)::int n FROM device_claims
+        WHERE ip=$1 AND outcome='wrong-pin' AND ts > now() - interval '15 minutes'`, [ip]).catch(() => [{ n: 0 }]);
+    if ((f?.n || 0) >= 10)
+      return claimPage(dev?.mac, ip, dev?.hostname, "Too many wrong PINs from this device. Wait a quarter of an hour, or ask a grown-up.");
     if (!(await pinMatches(pin, child.claim_pin))) {
       await log("wrong-pin", child.id);
       return claimPage(dev?.mac, ip, dev?.hostname, "That PIN is not right. Try again, or ask a grown-up.");
@@ -645,7 +750,11 @@ function readFirstBlock(bank) {
   const r = bank.read_first || (bank.package && bank.package.read_first);
   if (!r || !Array.isArray(r.body) || !r.body.length) return "";
   const links = Array.isArray(r.links) && r.links.length
-    ? `<p class="rf-l">${r.links.map(l => `<a href="${esc(l.url)}" rel="noreferrer noopener">${esc(l.label)}</a>`).join("")}</p>`
+    // https only. A package's links passed the validator (reading-list hosts,
+    // https), but a file bank's read_first never did, and esc() stops markup,
+    // not a javascript: address. Anything else is shown as its label alone.
+    ? `<p class="rf-l">${r.links.map(l => /^https:\/\//i.test(String(l.url || ""))
+        ? `<a href="${esc(l.url)}" rel="noreferrer noopener">${esc(l.label)}</a>` : `<span>${esc(l.label)}</span>`).join("")}</p>`
     : "";
   return `<div class="rf"><h2>${esc(r.title || "Read this first")}</h2>`
     + r.body.map(t => `<p>${esc(t)}</p>`).join("") + links + `</div>`;
@@ -792,8 +901,15 @@ function badgesPage(kid, got, board, kidQS, ctx) {
 // The time as a child reads a clock, not as a database prints one.
 const clock = ts => ts ? new Date(ts).toLocaleTimeString("en-NZ", { hour: "2-digit", minute: "2-digit" }) : "";
 
-function homePage(kid, st, kidQS, ctx) {
+function homePage(kid, st, kidQS, ctx, viaPin = false) {
   const rem = st.rem?.remaining_min ?? 0;
+  // "Not you?" is the whole point of PIN sign-in on a shared device: the
+  // family iPad shows whoever last held it until somebody says otherwise.
+  // Offered only when at least one child actually has a PIN, so a household
+  // that has not set any never sees a door that leads nowhere.
+  const signInLine = viaPin
+    ? `<form method="post" action="/signout" style="margin:10px 0 0"><button class="back" type="submit">Not ${esc(kid.name)}? Sign out</button></form>`
+    : `<a class="back" href="/signin" style="margin:4px 0 0">Not ${esc(kid.name)}? Sign in with your PIN</a>`;
   const unlimited = (st.rem?.budget_min || 0) >= 999;
   const inet = st.cats.find(c => c.category === "internet");
   const outOfTime = inet?.set_by === "out-of-time" || (rem <= 0 && (st.rem?.used_min ?? 0) > 0);
@@ -819,6 +935,10 @@ function homePage(kid, st, kidQS, ctx) {
          messages still work, and video will keep stopping to buffer.
          ${slowOutOfTime ? "Earn some minutes below and it goes straight back to normal."
                          : "It goes back to normal when Dad says so, or you can come and ask."}</div>`
+    : st.pause && !bedtimeNow && !(inet && inet.set_by !== "bedtime")
+    ? `<h1>🍽️ Family time</h1>
+       <div class="who">Hi ${esc(kid.name)}. The internet is paused for ${st.pause.why === "dinner" ? "dinner" : "the whole house"} right now.
+         ${st.pause.until ? `It comes back on by itself at <b>${esc(clock(st.pause.until))}</b>, so there is nothing you need to do.` : "It comes back on by itself."}</div>`
     : bedtimeNow && bed
     ? `<h1>🌙 Goodnight</h1>
        <div class="who">Hi ${esc(kid.name)}. The internet is off for the night. It comes back on
@@ -911,7 +1031,9 @@ function homePage(kid, st, kidQS, ctx) {
       ${bedLine}
       ${slowLine}
       <a class="badge-teaser" href="/learn${kidQS}">📚 Learning by year</a>
-      <a class="badge-teaser" href="/badges${kidQS}">🏅 My badges</a></div>
+      <a class="badge-teaser" href="/me">📊 My time</a>
+      <a class="badge-teaser" href="/badges${kidQS}">🏅 My badges</a>
+      ${signInLine}</div>
     <div class="card"><h2>🎓 Earn time: quizzes (instant)</h2>${quizCards
       || '<div class="small">No quizzes on your list right now. Ask Dad to switch one back on.</div>'}
       <div class="small">Pass a round to get minutes straight away.${bonus > 0 ? ` Perfect round = +${bonus} bonus.` : ""} Up to ${cap} min a day from quizzes; you've earned ${st.quizEarnedToday} today. The same banks sit by school year and subject on <a class="back" href="/learn${kidQS}">Learning</a>, with what you have done and what is next.</div></div>
@@ -927,16 +1049,24 @@ async function quizPage(kid, bank, kidQS, perMin, bonus, ctx) {
     ? rampedPick(bank, profile)                                       // easy to hard, built for this kid
     : [...bank.questions].sort(() => Math.random() - 0.5).slice(0, bank.questions_per_round || 10);
   const token = newToken();
-  const round = { childId: kid.id, bankId: bank.id, profile, expires: Date.now() + 15 * 60_000, questions: [] };
+  // Forty five minutes, not fifteen. A child sits a round on the slowest link
+  // in the house, on a device that is otherwise cut off, and fifteen minutes
+  // was measured from the moment the page was BUILT, not from the last answer.
+  // On 2026-09-05 the island was handing blocked devices a silent drop on 443,
+  // pages took minutes to appear, and a child finished a full round only to be
+  // told it had expired and lose every answer. The drop is fixed, but the
+  // window should not have been tight enough for that to be possible: reading
+  // the questions properly is the point of the exercise, not a race.
+  const round = { childId: kid.id, bankId: bank.id, profile, expires: Date.now() + 45 * 60_000, questions: [] };
   const qhtml = pick.map((qq, i) => {
     const order = [0, 1, 2, 3].sort(() => Math.random() - 0.5);        // shuffle choices per round
     // `order` is kept so the result page can show the words a child picked
     // next to the right answer, not a slot number.
     round.questions.push({ qid: qq.id, answer: order.indexOf(qq.answer_index), difficulty: ramped ? lvlOf(qq) : null, order });
-    return `<div class="q"><p><b>${i + 1}.</b> ${esc(qq.prompt)}</p>
+    return `<div class="q" role="radiogroup" aria-labelledby="qp${i}"><p id="qp${i}"><b>${i + 1}.</b> ${esc(qq.prompt)}</p>
       ${order.map((oi, j) => `<label><input type=radio name="q${i}" value="${j}" required>${esc(qq.choices[oi])}</label>`).join("")}</div>`;
   }).join("");
-  rounds.set(token, round);
+  keepRound(token, round);
   return page(`<div class="card"><h1>${esc(bank.emoji || "")} ${esc(bank.title)}</h1>
     <div class="meta">${esc(learn.yearsLabel(bank))} · <a class="back" href="/study/${esc(bank.id)}${kidQS}">Read up first</a></div>
     <div class="who">${round.questions.length} questions. Get ${bank.pass_mark} right to earn ${perMin} minutes.${bonus > 0 ? ` All ${round.questions.length} right = +${bonus} bonus.` : ""}${ramped ? " They start easy and get harder as you go, so treat the first few as a warm-up." : ""} Every one you miss comes back with the answer and why.</div>
@@ -973,12 +1103,16 @@ async function gradeRound(kid, form, kidQS, ctx) {
     else if (capLeft <= 0) why = `<b>No minutes</b> this time: you have hit today's ${cap} minute quiz cap. Nice work, back tomorrow.`;
     else {
       const base = Math.min(quizMinutes(st, bank), capLeft);
-      const mins = base + (right === total ? bonus : 0);
+      // The perfect-round bonus counts towards the daily cap, as the Learn to
+      // earn screen promises. It used to be added after the cap was applied,
+      // so a perfect round with six minutes of cap left paid eleven.
+      const extra = right === total ? Math.min(bonus, capLeft - base) : 0;
+      const mins = base + extra;
       await credit(kid.id, mins, `quiz:${bank.id}`);
       credited = mins;
       why = `<b>+${mins} minutes</b>, already on your clock. ${right} of ${total} with a pass mark of ${passMark} earns ${base}${
         base < quizMinutes(st, bank) ? ` (that is what was left of today's ${cap})` : ""}${
-        right === total ? `, and every one right adds the +${bonus} bonus` : bonus > 0 ? `. All ${total} right would have added +${bonus}` : ""}. Up to ${cap} a day from quizzes; ${st.quizEarnedToday + mins} so far today.`;
+        right === total ? (extra < bonus ? `, and every one right adds a bonus, +${extra} of the usual ${bonus} because of today's cap` : `, and every one right adds the +${bonus} bonus`) : bonus > 0 ? `. All ${total} right would have added +${bonus}` : ""}. Up to ${cap} a day from quizzes; ${st.quizEarnedToday + mins} so far today.`;
     }
   } else {
     why = `<b>No minutes</b> this time: ${right} of ${total}, and the pass mark is ${passMark}. The questions change every round, and the ones you missed are below with the answer and why. Reading is free.`;
@@ -1022,17 +1156,93 @@ async function gradeRound(kid, form, kidQS, ctx) {
 // ---- server --------------------------------------------------------------
 const PROBES = new Set(["/generate_204", "/gen_204", "/hotspot-detect.html", "/connecttest.txt", "/ncsi.txt", "/success.txt", "/canonical.html"]);
 const lastPost = new Map();   // childId -> ts, a soft brake on POST spam
+// The public demo's budget of POSTs per visitor (dashboard/demo-limit.mjs), the
+// same as the demo dashboard's: a quiz submitted, a job claimed, a sign-in.
+// Made only in demo mode. At home the portal knows a child by their device,
+// and nothing here exists.
+const demoLimit = DEMO ? demoPostLimiter() : null;
+
 const server = createServer(async (req, res) => {
   try {
+    if (demoLimit && req.method === "POST" && !demoLimit.allowed(req)) {
+      res.writeHead(429, { "content-type": "text/html; charset=utf-8", "retry-after": String(demoLimit.retryAfterS) });
+      res.end(page(`<div class="card"><h1>That is a lot of goes</h1>
+        <div class="who">This demo has had a lot of answers from you for one visit. It is set back to the
+          start every night, so try again in a while.</div>
+        <p style="margin:14px 0 0"><a class="back" href="/">&larr; Back</a></p></div>`));
+      return;
+    }
     const url = new URL(req.url, "http://x");
     const ip = (req.socket.remoteAddress || "").replace(/^::ffff:/, "");
     const kidOverride = url.searchParams.get("kid");
     const kidQS = kidOverride ? `?kid=${encodeURIComponent(kidOverride)}` : "";
-    // Per request: does this caller hold the preview token? Checked here, not
-    // inside whoIs, so the answer cannot be stale across concurrent requests.
-    PREVIEW_OK = PREVIEW_TOKEN !== "" && url.searchParams.get("preview") === PREVIEW_TOKEN;
-    const kid = await whoIs(ip, kidOverride);
-    const send = html => { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }); res.end(html); };
+    // Per request: does this caller hold the preview token? A local, handed to
+    // whoIs, so no other request can see or change it.
+    const previewOk = PREVIEW_TOKEN !== "" && url.searchParams.get("preview") === PREVIEW_TOKEN;
+    // Who the DEVICE says this is, then who the PERSON says they are.
+    //
+    // The order matters and it is the security of the whole thing. byDevice is
+    // what earning is allowed to trust: it is a fact about the wire, checked
+    // against devices.reserved_ip, and a sibling cannot borrow it. signedIn is
+    // a claim backed by a PIN, which siblings WILL learn, so it may unlock
+    // reading a child's own record and never writing, unless the household
+    // has decided otherwise (portal_settings.pin_may_earn, below).
+    // docs/KIDS-PORTAL.md section 5.
+    const byDevice = await whoIs(ip, kidOverride, previewOk);
+    const signedIn = await me.readCookie(req.headers.cookie).catch(() => null);
+    // A signed-in child wins for display: on a shared iPad the point of typing
+    // a PIN is to stop seeing whoever last held it. `real` stays false unless
+    // the device genuinely belongs to them, so every existing earn check keeps
+    // refusing exactly what it refused before.
+    //
+    // The one exception is a household that set portal_settings.pin_may_earn
+    // (default false, schema-portal.sql): then a PIN session may earn from any
+    // device. The column and `genkan pin status` described this from
+    // 2026-09-09, and until 2026-10-20 nothing read it, so setting it changed
+    // nothing. Read per request, and only for a session that is not on the
+    // child's own device, so switching it back takes effect at once.
+    const ownDevice = Boolean(signedIn && byDevice && byDevice.real && byDevice.id === signedIn.id);
+    const pinMayEarn = signedIn && !ownDevice
+      ? (await q("SELECT pin_may_earn FROM portal_settings").catch(() => []))[0]?.pin_may_earn === true
+      : false;
+    const kid = signedIn ? { ...signedIn, real: ownDevice || pinMayEarn } : byDevice;
+    const viaPin = Boolean(signedIn);
+    // Compressed when the device can take it: a portal page is 40 to 60 KB and
+    // the wifi a child is on is the slowest link in the house. A fifth of that
+    // compressed. Everything goes through sendWith.
+    const gz = /\bgzip\b/.test(String(req.headers["accept-encoding"] || ""));
+    const sendWith = (html, extra) => {
+      const head = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "vary": "Accept-Encoding", ...extra };
+      if (gz) { res.writeHead(200, { ...head, "content-encoding": "gzip" }); res.end(gzipSync(html)); }
+      else { res.writeHead(200, head); res.end(html); }
+    };
+    const send = html => sendWith(html, {});
+    // A body over the limit destroys the request. "close" as well as "end",
+    // because a destroyed request never ends, and waiting on "end" alone left
+    // the handler (and the request) held in memory forever.
+    const readForm = async (limit = 2000) => { let b = "";
+      req.on("data", c => { if ((b += c).length > limit) req.destroy(); });
+      await new Promise(r => { req.on("end", r); req.on("close", r); }); return new URLSearchParams(b); };
+
+    // ---- signing in ------------------------------------------------------
+    // Deliberately BEFORE the "device not recognised" branch below: a child on
+    // a device nobody has claimed is exactly who most needs to say who they
+    // are, and sending them to the claim page instead would be a dead end.
+    if (url.pathname === "/signin") {
+      if (req.method === "POST") {
+        const out = await me.doSignIn(ip, await readForm());
+        if (out.redirect) { res.writeHead(302, { location: out.redirect, "set-cookie": out.cookie }); return res.end(); }
+        return send(out.html);
+      }
+      return send(await me.signInPage());
+    }
+    if (url.pathname === "/signout" && req.method === "POST") {
+      res.writeHead(302, { location: "/", "set-cookie": me.signOutCookie }); return res.end();
+    }
+    if (url.pathname === "/me") {
+      if (!kid) return send(await me.signInPage("Sign in to see your own record."));
+      return send(await me.mePage(kid, viaPin, url.searchParams.get("goal") || ""));
+    }
     const ctx = { kid, path: url.pathname };
     // The demo has no devices, so a visitor with no ?kid= used to be told the
     // device was not recognised, which is true and useless. Send them to the
@@ -1056,47 +1266,60 @@ const server = createServer(async (req, res) => {
       // who it is would be a lie about what happens next.
       const [cs] = await q("SELECT mode FROM claim_settings");
       if (cs && cs.mode !== "off") {
-        const [dev] = await q(`SELECT mac::text AS mac, hostname FROM devices
+        const [dev] = await q(`SELECT mac::text AS mac, hostname, claim_pending, child_id FROM devices
            WHERE host(reserved_ip)=$1 LIMIT 1`, [ip]);
         if (req.method === "POST" && url.pathname === "/claim-device") {
-          let b = ""; req.on("data", c => { if ((b += c).length > 2000) req.destroy(); });
-          await new Promise(r => req.on("end", r));
-          return send(await doClaim(dev, ip, new URLSearchParams(b)));
+          const form = await readForm();
+          return send(await oneAtATime(`claim:${ip}`, () => doClaim(dev, ip, form)));
         }
+        if (dev?.claim_pending && dev.child_id)
+          return send(page(`<div class="card"><h1>Nearly there</h1>
+            <div class="msg">This device is waiting for a grown-up to say yes. Until they do, it has no time of its own and no page.
+              They can see it on their screen.</div></div>`));
         return send(await claimPage(dev?.mac, ip, dev?.hostname));
       }
       return send(page(`<div class="card"><h1>Genkan</h1><div class="msg">This device isn't recognised on the kids network yet. Ask Dad to add it.</div></div>`));
     }
     if (req.method === "POST") {
       if (!kid.real && !DEMO && url.pathname !== "/practice/submit")
-        return send(page(`<div class="card"><div class="msg">Earning only works from your own device on the network.</div></div>`));
+        return send(page(`<div class="card"><div class="msg">${url.pathname === "/goal-propose"
+          ? "Suggesting a goal only works from your own device on the network."
+          : "Earning only works from your own device on the network."}</div></div>`));
       if ((lastPost.get(kid.id) || 0) > Date.now() - 1500) return send(page(`<div class="card"><div class="msg">Slow down a wee bit.</div></div>`));
       lastPost.set(kid.id, Date.now());
-      let b = ""; req.on("data", c => { if ((b += c).length > 10_000) req.destroy(); });
-      await new Promise(r => req.on("end", r));
-      const form = new URLSearchParams(b);
-      if (url.pathname === "/quiz/submit") return send(await gradeRound(kid, form, kidQS, ctx));
+      const form = await readForm(10_000);
+      if (url.pathname === "/quiz/submit") return send(await oneAtATime(kid.id, () => gradeRound(kid, form, kidQS, ctx)));
       // A practice round is graded for the child to read and credits nothing,
       // so it does not need the device match that earning does. It still
       // needs a real child, which the top of this handler guarantees.
       if (url.pathname === "/practice/submit") return send(learn.gradePractice(kid, form, kidQS, ctx));
+      // A goal the child suggests on /me. It grants nothing and changes no
+      // goal: it waits for a parent on the dashboard (portal-me.mjs, propose).
+      // `via` says whether the device or a PIN said who was asking.
+      if (url.pathname === "/goal-propose") {
+        const via = viaPin && !ownDevice ? "pin" : "device";
+        const said = await oneAtATime(kid.id, () => me.propose(kid.id, form, via));
+        res.writeHead(303, { location: "/me" + (kidQS ? kidQS + "&" : "?") + "goal=" + said }); return res.end();
+      }
       if (url.pathname === "/claim") {
         // Only a job that is actually on THIS child's list, at THEIR price.
         const taskId = Number(form.get("task"));
-        const [task] = await q(`SELECT task_id AS id, name, minutes, needs_approval
-            FROM task_offer_effective WHERE task_id=$1 AND child_id=$2 AND offered`, [taskId, kid.id]);
-        if (task) {
-          // One claim per job per day, whatever came of it. That is the brake
-          // on a trusted job: a shower is worth five minutes once, not fifty.
-          const trusted = !task.needs_approval;
-          const ins = await q(`INSERT INTO earn_claims(child_id,task_id,status,decided_by,decided_ts)
-            SELECT $1,$2,$3::text,$4::text,$5::timestamptz
-             WHERE NOT EXISTS (SELECT 1 FROM earn_claims
-                                WHERE child_id=$1 AND task_id=$2 AND ts::date=CURRENT_DATE)
-            RETURNING id`,
-            [kid.id, taskId, trusted ? "approved" : "pending", trusted ? "trust" : null, trusted ? new Date() : null]);
-          if (ins.length && trusted) await credit(kid.id, task.minutes, `task:${task.name}`);
-        }
+        await oneAtATime(kid.id, async () => {
+          const [task] = await q(`SELECT task_id AS id, name, minutes, needs_approval
+              FROM task_offer_effective WHERE task_id=$1 AND child_id=$2 AND offered`, [taskId, kid.id]);
+          if (task) {
+            // One claim per job per day, whatever came of it. That is the brake
+            // on a trusted job: a shower is worth five minutes once, not fifty.
+            const trusted = !task.needs_approval;
+            const ins = await q(`INSERT INTO earn_claims(child_id,task_id,status,decided_by,decided_ts)
+              SELECT $1,$2,$3::text,$4::text,$5::timestamptz
+               WHERE NOT EXISTS (SELECT 1 FROM earn_claims
+                                  WHERE child_id=$1 AND task_id=$2 AND ts::date=CURRENT_DATE)
+              RETURNING id`,
+              [kid.id, taskId, trusted ? "approved" : "pending", trusted ? "trust" : null, trusted ? new Date() : null]);
+            if (ins.length && trusted) await credit(kid.id, task.minutes, `task:${task.name}`);
+          }
+        });
         res.writeHead(303, { location: "/" + kidQS }); return res.end();
       }
       return send(page(`<div class="card"><div class="msg">Unknown action.</div></div>`));
@@ -1158,7 +1381,7 @@ const server = createServer(async (req, res) => {
       if (flag) return send(warmPage(kid, flag, kidQS));
     }
     // Everything else, including OS captive-portal probes, gets the home page.
-    return send(homePage(kid, await status(kid.id), kidQS, ctx));
+    return send(homePage(kid, await status(kid.id), kidQS, ctx, viaPin));
   } catch (e) { res.writeHead(500, { "content-type": "text/plain" }); res.end("portal error: " + e.message); }
 });
 server.listen(PORT, BIND, () => console.log(`kid portal on http://${BIND}:${PORT}`));

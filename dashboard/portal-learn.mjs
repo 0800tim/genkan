@@ -84,9 +84,9 @@ const yearsLabel = b => {
 
 export const LEARN_CSS = `
 .yearpick{display:flex;align-items:center;gap:8px;margin:12px 0 6px;flex-wrap:wrap}
-.yearpick select{font:600 16px system-ui,sans-serif;padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.35);
+.yearpick select{font:600 16px system-ui,sans-serif;padding:12px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.35);
   background:rgba(0,0,0,.28);color:#fff;min-width:120px}
-.yearpick button{font:600 14px system-ui,sans-serif;padding:9px 12px;border-radius:10px;border:0;background:#c4b5fd;color:#312e81;cursor:pointer}
+.yearpick button{font:600 14px system-ui,sans-serif;padding:14px 16px;border-radius:10px;border:0;background:#c4b5fd;color:#312e81;cursor:pointer}
 .ylead{font-size:13.5px;opacity:.85;line-height:1.5}
 .strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .strip .st{background:rgba(0,0,0,.22);border-radius:11px;padding:8px 11px;font-size:13px;line-height:1.3}
@@ -95,19 +95,19 @@ export const LEARN_CSS = `
 .lrow:last-child{border-bottom:0}
 .lrow .e{font-size:26px;grid-row:span 2;line-height:1.2}
 .lrow .lt{font-size:15px;font-weight:700;line-height:1.3}
-.lrow .lt small{font-weight:400;opacity:.75;font-size:12.5px;margin-left:6px;white-space:nowrap}
+.lrow .lt small{font-weight:400;opacity:.85;font-size:13px;margin-left:6px;white-space:nowrap}
 .lrow .ls{font-size:13px;opacity:.85;line-height:1.5}
 .lrow .la{display:flex;gap:7px;flex-wrap:wrap;margin-top:6px;grid-column:2}
-.lrow .la a,.lrow .la span{display:inline-block;padding:7px 12px;border-radius:10px;font-size:13.5px;font-weight:600;
+.lrow .la a,.lrow .la span{display:inline-block;padding:13px 14px;border-radius:10px;font-size:13.5px;font-weight:600;
   text-decoration:none;color:#fff;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22)}
 .lrow .la a.go{background:#4ade80;color:#14532d;border-color:transparent}
-.lrow .la span{opacity:.6}
+.lrow .la span{opacity:.9}
 .lrow.done .lt::before{content:"✓ ";color:#4ade80}
-.lrow.off{opacity:.55}
+.lrow.off{opacity:.85}.lrow.off .lt{font-style:italic}.lrow.off .la span{opacity:1}
 .nextup{border:1px solid rgba(74,222,128,.55);background:rgba(74,222,128,.10)}
 .nextup .why{font-size:14px;line-height:1.5;margin:4px 0 10px}
 .fold{margin-top:6px}
-.fold>summary{list-style:none;cursor:pointer;padding:10px 12px;border-radius:13px;
+.fold>summary{list-style:none;cursor:pointer;padding:12px 12px;border-radius:13px;
   background:rgba(255,255,255,.08);border:1px dashed rgba(255,255,255,.28);font-weight:600;margin-bottom:8px}
 .fold>summary::-webkit-details-marker{display:none}
 .fold .sub{font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.8;margin:12px 0 2px}
@@ -123,8 +123,8 @@ export const LEARN_CSS = `
 a.go{display:block;text-align:center;background:#4ade80;color:#14532d;text-decoration:none;font-weight:700;font-size:16px;padding:13px;border-radius:10px}
 a.go.alt{background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.28)}
 .crumbs{display:flex;gap:14px;flex-wrap:wrap;margin-top:4px}
-.crumbs a{color:#c4b5fd}
-.meta{font-size:13px;opacity:.8;margin:4px 0 10px}
+.crumbs a{color:#ddd6fe;display:inline-block;padding:13px 0}
+.meta{font-size:13px;opacity:.9;margin:4px 0 10px}
 `;
 
 const clock = ts => ts ? new Date(ts).toLocaleTimeString("en-NZ", { hour: "2-digit", minute: "2-digit" }) : "";
@@ -295,7 +295,9 @@ export function createLearn({ q, page, esc, banks, quizOn, quizMinutes, demo }) 
         ${fold("Other years", elsewhere)}
         ${fold("Other countries", [...abroad, ...abroadOther])}
         <div class="small" style="margin-top:8px">Nothing is locked. The year only decides what sits at the top.</div></div>
-      <div class="card"><div class="small">What this is: quiz banks written alongside the New Zealand curriculum, each with an answer and an explanation for every question, so a child can read up before a round. It is not a validated curriculum and nobody has marked it against a syllabus; the year on each bank was chosen by reading it, and the bank's own note says how. Study notes and tutoring are coming, and everything stays in the house.${demo ? " This is the public demo: an invented family and made-up history, on the same code a household runs." : ""}</div></div>`, ctx);
+      <div class="card"><div class="small">These quizzes follow what you learn at school in New Zealand. Every question tells you the answer and why.</div>
+        <details class="fold grownups" style="margin-top:10px"><summary>For grown-ups</summary>
+          <div class="small">What this is: quiz banks written alongside the New Zealand curriculum, each with an answer and an explanation for every question, so a child can read up before a round. It is not a validated curriculum and nobody has marked it against a syllabus; the year on each bank was chosen by reading it, and the bank's own note says how. Study notes and tutoring are coming, and everything stays in the house.${demo ? " This is the public demo: an invented family and made-up history, on the same code a household runs." : ""}</div></details></div>`, ctx);
   }
 
   // ---- the missed questions, with the answer and why -------------------
@@ -341,7 +343,7 @@ export function createLearn({ q, page, esc, banks, quizOn, quizMinutes, demo }) 
     const qhtml = pr.qids.map(byId.get.bind(byId)).filter(Boolean).map((qq, i) => {
       const order = [0, 1, 2, 3].sort(() => Math.random() - 0.5);
       pr.questions.push({ qid: qq.id, answer: order.indexOf(qq.answer_index), order });
-      return `<div class="q"><p><b>${i + 1}.</b> ${esc(qq.prompt)}</p>
+      return `<div class="q" role="radiogroup" aria-labelledby="qp${i}"><p id="qp${i}"><b>${i + 1}.</b> ${esc(qq.prompt)}</p>
         ${order.map((oi, j) => `<label><input type=radio name="q${i}" value="${j}" required>${esc(qq.choices[oi])}</label>`).join("")}</div>`;
     }).join("");
     return page(`<div class="card"><h1>🔁 Practice: ${esc(bank.emoji || "")} ${esc(bank.title)}</h1>

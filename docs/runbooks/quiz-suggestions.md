@@ -94,7 +94,9 @@ Not every signal is worth the same. Ranked:
 2. **A topic they went looking for.** Domains in the briefing that
    nothing else explains. A kid who has been reading about volcanoes
    for three weeks will open a volcanoes quiz. This is where the good
-   new banks come from.
+   new banks come from. Anything on the household's watch list
+   (`flag_domains`: self-harm, drugs and the like) is left out of the
+   briefing on purpose: that is a conversation at home, never a quiz topic.
 3. **A bank they have mastered.** Passing over 85% comfortably. Write
    the next step up in the same subject, or harder questions for the
    same bank. Do not just leave them farming it.

@@ -1,0 +1,7 @@
+[Unit]
+Description=Genkan segment watch (listen for a second DHCP or DNS server on the kids wire)
+After=docker.service
+[Service]
+Type=oneshot
+EnvironmentFile=-/srv/projects/internal/kids-network/config.env
+ExecStart=/usr/local/bin/genkan-segwatch

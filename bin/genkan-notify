@@ -37,7 +37,7 @@ set -uo pipefail
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 psqlq(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -qc "$1" >/dev/null; }
 # Fields come back separated by 0x1f, the ASCII unit separator, NOT by a tab.
 # This is not fussiness. Bash treats space, tab and newline as "IFS whitespace"
@@ -61,8 +61,19 @@ MAX_AGE="${NOTIFY_MAX_AGE:-12 hours}"
 HTTP_TIMEOUT="${NOTIFY_TIMEOUT:-10}"
 [[ "$HTTP_TIMEOUT" =~ ^[0-9]{1,3}$ ]] || HTTP_TIMEOUT=10
 
-KINDS_BUILT="ntfy webhook"
-KINDS_ALL="ntfy webhook email homeassistant"
+KINDS_BUILT="ntfy webhook command webpush"
+KINDS_ALL="ntfy webhook email homeassistant command webpush"
+# The web push sender (dashboard/webpush.mjs): installed beside the other
+# workers by deploy.sh, or straight from the repo when run from it.
+WEBPUSH="${GENKAN_WEBPUSH:-}"
+if [ -z "$WEBPUSH" ]; then
+  for _w in /usr/local/lib/genkan/webpush.mjs "$(dirname "$(readlink -f "$0")")/../dashboard/webpush.mjs"; do
+    [ -f "$_w" ] && { WEBPUSH="$_w"; break; }
+  done
+fi
+# A 'command' route runs a program, and this job runs as root, so the program
+# must live in this folder, which only root can add to (docs/NOTIFICATIONS.md).
+CMD_DIR="${GENKAN_NOTIFY_COMMAND_DIR:-/etc/genkan/notify.d}"
 
 # ---------------------------------------------------------------------------
 # The sender
@@ -149,9 +160,62 @@ PY
 # touches the database: the caller decides what to record, because "did it
 # send" and "did we remember that it sent" must not be the same step.
 send_message(){
+  if [ "$1" = command ]; then send_command "$@"; return; fi
+  if [ "$1" = webpush ]; then send_webpush "$@"; return; fi
   N_KIND="$1" N_TARGET="$2" N_TOKEN="$3" N_TITLE="$4" N_BODY="$5" \
   N_PRIORITY="$6" N_TAGS="$7" N_SEVERITY="$8" N_CATEGORY="$9" N_COUNT="${10}" \
   N_TIMEOUT="$HTTP_TIMEOUT" python3 -c "$PY_SEND" 2>&1
+}
+
+# A 'command' route: a program a parent put in CMD_DIR, which sends the
+# message its own way (a text, a chat message). It is checked again at every
+# send, not only when added: in CMD_DIR, a plain file (not a link), executable,
+# and neither it nor the folder writable by anyone but its owner. It runs as
+# the user who OWNS it, never as root unless root owns it, so a route can never
+# be a way for someone else to run code as root. It gets the message in its
+# environment (N_TITLE, N_BODY, N_SEVERITY, N_CATEGORY, N_COUNT, N_PRIORITY),
+# nothing on its command line, nothing on stdin, and a clean PATH.
+ck_command(){ local p="$1" dir
+  [[ "$p" =~ ^/[A-Za-z0-9._/-]{2,200}$ ]] && [[ "$p" != *..* ]] || { echo "genkan-notify: a command route is the full path of a program" >&2; return 1; }
+  dir="$(cd "$CMD_DIR" 2>/dev/null && pwd -P)" || { echo "genkan-notify: $CMD_DIR does not exist (create it, owned by root, mode 755)" >&2; return 1; }
+  [ "$(dirname "$p")" = "$dir" ] || { echo "genkan-notify: a command route's program must be in $CMD_DIR" >&2; return 1; }
+  [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ] || { echo "genkan-notify: $p is not an executable file (and links are not allowed)" >&2; return 1; }
+  case "$(stat -c %A "$p")" in ?????w????|????????w?) echo "genkan-notify: $p is writable by its group or by anyone; chmod 700 it" >&2; return 1;; esac
+  case "$(stat -c %A "$dir")" in ?????w????|????????w?) echo "genkan-notify: $CMD_DIR is writable by its group or by anyone; chmod 755 it" >&2; return 1;; esac
+  return 0; }
+send_command(){
+  local prog="$2" owner home
+  local why; why="$(ck_command "$prog" 2>&1)" || { echo "ERR 0 ${why#genkan-notify: }"; return 1; }
+  owner="$(stat -c %U "$prog")"; home="$(getent passwd "$owner" | cut -d: -f6)"
+  local -a run=(env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="${home:-/}" LANG=C.UTF-8
+                N_TITLE="$4" N_BODY="$5" N_PRIORITY="$6" N_SEVERITY="$8" N_CATEGORY="$9" N_COUNT="${10}"
+                timeout "$HTTP_TIMEOUT" "$prog")
+  if [ "$(id -u)" = 0 ] && [ "$owner" != root ]; then run=(runuser -u "$owner" -- "${run[@]}"); fi
+  if [ "$(id -u)" != 0 ] && [ "$owner" != "$(id -un)" ]; then echo "ERR 0 $prog belongs to $owner, and this job cannot run it as them"; return 1; fi
+  if "${run[@]}" </dev/null >/dev/null 2>&1; then echo "OK 0 sent"; else echo "ERR $? the program said it did not send"; return 1; fi
+}
+
+# A 'webpush' route: a phone that installed the dashboard as an app. The
+# target is 'webpush:<id>' in push_subscriptions; the endpoint and keys go to
+# the sender in its environment, never on a command line. A phone that has
+# unsubscribed (the push service says 404 or 410) is removed and its route
+# switched off, so it is not retried for ever.
+send_webpush(){
+  local id="${2#webpush:}" row ep pk au out
+  [[ "$id" =~ ^[0-9]{1,9}$ ]] || { echo "ERR 0 not a web push route"; return 1; }
+  [ -n "$WEBPUSH" ] && command -v node >/dev/null || { echo "ERR 0 the web push sender (webpush.mjs, node) is not installed"; return 1; }
+  row="$(psqll "SELECT endpoint||'|'||p256dh||'|'||auth FROM push_subscriptions WHERE id=$id")"
+  [ -n "$row" ] || { echo "ERR 0 that phone is no longer subscribed"; return 1; }
+  IFS='|' read -r ep pk au <<<"$row"
+  out="$(N_ENDPOINT="$ep" N_P256DH="$pk" N_AUTH="$au" N_TITLE="$4" N_BODY="$5" N_SEVERITY="$8" N_CATEGORY="$9" \
+         N_TIMEOUT="$HTTP_TIMEOUT" node "$WEBPUSH" send 2>&1 | tail -1)"
+  case "$out" in
+    OK*) echo "$out"; return 0;;
+    GONE*) psqll "DELETE FROM push_subscriptions WHERE id=$id" >/dev/null
+           psqll "UPDATE notify_routes SET enabled=false WHERE target='webpush:$id'" >/dev/null
+           echo "ERR ${out#GONE } (its subscription has been removed)"; return 1;;
+    *) echo "${out:-ERR 0 the web push sender said nothing}"; return 1;;
+  esac
 }
 
 # ---------------------------------------------------------------------------
@@ -448,6 +512,7 @@ cmd_add(){
   local kind="${1:-}" name="${2:-}"; shift 2 2>/dev/null || true
   [ -z "$kind" ] || [ -z "$name" ] && { usage; exit 1; }
   ck_kind "$kind"; ck_name "$name"
+  [ "$kind" = webpush ] && { echo "genkan-notify: a phone adds its own web push route, from the Notifications page on that phone" >&2; exit 1; }
   local target="" token="" sev=warn cats="" detail=false quiet="" qurgent=true rate=6
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -469,9 +534,10 @@ cmd_add(){
     echo "genkan-notify: note, a --target on the command line lands in your shell" >&2
     echo "               history and in ps. Leave it off to be prompted instead." >&2
   else
-    target=$(read_secret "Target URL (an ntfy topic URL, or a webhook URL): ")
+    target=$(read_secret "Target URL (an ntfy topic URL, or a webhook URL), or for a command route the program's full path: ")
   fi
-  ck_target "$target"; ck_sev "$sev"; ck_cats "$cats"; ck_quiet "$quiet"
+  if [ "$kind" = command ]; then ck_command "$target" || exit 1; else ck_target "$target"; fi
+  ck_sev "$sev"; ck_cats "$cats"; ck_quiet "$quiet"
   local catsql="'{}'"
   [ -n "$cats" ] && catsql="string_to_array('$(sq "$cats")', ',')"
   local toksql=NULL
@@ -504,7 +570,8 @@ cmd_set(){
                     *) echo "genkan-notify: --detail takes yes or no" >&2; exit 1;; esac; shift 2;;
       --rate)       [[ "${2:-}" =~ ^[0-9]{1,3}$ ]] || { echo "genkan-notify: --rate is a number of messages an hour" >&2; exit 1; }
                     sets+=("max_per_hour = $2"); shift 2;;
-      --target)     ck_target "${2:-}"; sets+=("target = '$(sq "$2")'"); shift 2;;
+      --target)     if [ "$(psqll "SELECT kind FROM notify_routes WHERE name='$(sq "$name")'")" = command ]; then ck_command "${2:-}" || exit 1; else ck_target "${2:-}"; fi
+                    sets+=("target = '$(sq "$2")'"); shift 2;;
       --token)      if [ -z "${2:-}" ]; then sets+=("token = NULL"); else sets+=("token = '$(sq "$2")'"); fi; shift 2;;
       *) echo "genkan-notify: no such option: $1" >&2; exit 1;;
     esac
@@ -609,6 +676,68 @@ cmd_log(){
   echo
 }
 
+# ---------------------------------------------------------------------------
+# digest: queue last week's digest as one alert (kids-weekly-digest.timer)
+# ---------------------------------------------------------------------------
+# This sends nothing. It writes one 'weekly-digest' alert, once per week (the
+# digest_runs row is the gate), and the next `run` delivers it under every rule
+# the other alerts live by. The alert's detail is a household summary with no
+# child's name and no site in it, because the digest itself has both and a
+# lock screen may have neither (docs/NOTIFICATIONS.md, schema-notify.sql).
+#
+#   genkan-notify digest              last week (Monday to Sunday), what the timer runs
+#   genkan-notify digest YYYY-MM-DD   the week containing that date, if it is over
+hm(){ local m="${1:-0}"; if [ "$m" -lt 60 ]; then echo "${m} min"; else echo "$((m/60))h $((m%60))m"; fi; }
+cmd_digest(){
+  local ref="${1:-last}" row w0 w1 label kids mins quizzes jobs alerts summary n
+  case "$ref" in
+    last) ref="(now() - interval '7 days')::date";;
+    *) [[ "$ref" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "genkan-notify: digest takes 'last' or a date, YYYY-MM-DD" >&2; return 1; }
+       psqll "SELECT '$ref'::date" >/dev/null 2>&1 || { echo "genkan-notify: '$ref' is not a real date" >&2; return 1; }
+       ref="'$ref'::date";;
+  esac
+  # The week from the database's clock, which deploy.sh pins to the
+  # household's timezone, so "last week" is the household's last week.
+  row=$(psqlF "SELECT w0, w1, to_char(w0,'Dy FMDD Mon')||' to '||to_char(w1 - 1,'Dy FMDD Mon'), (w1 > CURRENT_DATE)
+                 FROM (SELECT date_trunc('week', $ref)::date AS w0, date_trunc('week', $ref)::date + 7 AS w1) w") \
+    || { echo "genkan-notify: cannot read the database" >&2; return 1; }
+  local unfinished
+  IFS="$FS" read -r w0 w1 label unfinished <<<"$row"
+  [ "$unfinished" = f ] || { echo "genkan-notify: the week of $label is not over yet, so there is no digest for it"; return 0; }
+  # The same sources, and the same rules, as genkan-report and the Week page:
+  # jobs are the claims approved that week plus the chores a parent credited
+  # with `genkan earn` (by='agent'), never the task events behind a claim twice.
+  row=$(psqlF "WITH k AS (SELECT id FROM children WHERE kind='child' AND active)
+    SELECT (SELECT count(*) FROM k),
+           (SELECT coalesce(sum(used_min),0) FROM time_ledger WHERE child_id IN (SELECT id FROM k) AND day >= '$w0' AND day < '$w1'),
+           (SELECT count(*) FROM time_events WHERE child_id IN (SELECT id FROM k) AND kind='earn' AND reason LIKE 'quiz:%'
+                                              AND ts >= '$w0' AND ts < '$w1'),
+           (SELECT count(*) FROM earn_claims WHERE child_id IN (SELECT id FROM k) AND status='approved'
+                                              AND decided_ts >= '$w0' AND decided_ts < '$w1')
+         + (SELECT count(*) FROM time_events WHERE child_id IN (SELECT id FROM k) AND kind='earn' AND reason LIKE 'task:%'
+                                              AND by='agent' AND ts >= '$w0' AND ts < '$w1'),
+           (SELECT count(*) FROM alerts WHERE child_id IN (SELECT id FROM k) AND ts >= '$w0' AND ts < '$w1')") \
+    || { echo "genkan-notify: cannot read last week from the database" >&2; return 1; }
+  IFS="$FS" read -r kids mins quizzes jobs alerts <<<"$row"
+  [ "${kids:-0}" -gt 0 ] || { echo "genkan-notify: no children in the database, so there is no digest to send"; return 0; }
+  plural(){ [ "$1" = 1 ] && echo "$1 $2" || echo "$1 $3"; }
+  summary="$label: $(plural "$kids" child children), $(hm "$mins") online, $(plural "$quizzes" quiz quizzes) passed, $(plural "$jobs" job jobs) done"
+  [ "${alerts:-0}" = 0 ] || summary="$summary, $(plural "$alerts" alert alerts) about them"
+  summary="$summary."
+  # The gate and the alert in one statement: a second run for the same week,
+  # or two at once, writes nothing.
+  n=$(psqll "WITH gate AS (INSERT INTO digest_runs(week_start) VALUES ('$w0') ON CONFLICT DO NOTHING RETURNING 1)
+             INSERT INTO alerts(severity, category, detail) SELECT 'warn', 'weekly-digest', '$(sq "$summary")' FROM gate
+             RETURNING id" 2>&1) || { echo "genkan-notify: could not queue the digest: $n" >&2; return 1; }
+  n="${n%%$'\n'*}"     # the id; psql -tAc prints the INSERT tag after it
+  if [[ "$n" =~ ^[0-9]+$ ]]; then
+    echo "genkan-notify: queued the digest for the week of $label (alert $n). The next run sends it."
+    echo "  $summary"
+  else
+    echo "genkan-notify: the digest for the week of $label was queued already; nothing new."
+  fi
+}
+
 usage(){ cat <<'USAGE'
 genkan-notify: put Genkan's alerts on a parent's phone.
 
@@ -617,6 +746,7 @@ genkan-notify: put Genkan's alerts on a parent's phone.
   genkan-notify list                      the routes, their state and their last result
   genkan-notify test <route>              send a harmless test message now
   genkan-notify log [n]                   the last n attempts, good and bad
+  genkan-notify digest [YYYY-MM-DD]       queue last week's digest as one alert (Mondays)
 
   genkan-notify add <kind> <name> [options]
   genkan-notify set <name> [options]
@@ -656,6 +786,7 @@ case "${1:-run}" in
   remove|rm|delete) shift; cmd_remove "${1:-}";;
   test)    shift; cmd_test "${1:-}";;
   log)     shift; cmd_log "${1:-20}";;
+  digest)  shift; cmd_digest "${1:-last}";;
   -h|--help|help) usage;;
   *) echo "genkan-notify: no such command: $1" >&2; usage; exit 1;;
 esac

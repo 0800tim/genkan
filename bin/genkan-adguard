@@ -32,7 +32,7 @@ set -euo pipefail
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 
 render(){
   # The allow list first: these @@ exceptions win over every rule below.
@@ -96,8 +96,15 @@ apply(){
   want=$(printf '%s\n' "$rules" | sha256sum | cut -c1-64)
   if [ "${1:-}" != "--force" ] && [ -r "$state" ]; then
     have=$(cut -c1-64 < "$state" 2>/dev/null)
-    live=$(curl -s -u "$ADGUARD_USER:$ADGUARD_PASS" "$ADGUARD_URL/control/filtering/status" 2>/dev/null \
-           | python3 -c 'import sys,json; print(len(json.load(sys.stdin).get("user_rules",[])))' 2>/dev/null || echo -1)
+    # The password goes through the environment, as in apply's write below,
+    # never on a command line: `curl -u user:pass` put it in this process's
+    # argv every minute, and /proc/<pid>/cmdline is readable by every user on
+    # the box.
+    live=$(ADGUARD_URL="$ADGUARD_URL" ADGUARD_USER="$ADGUARD_USER" ADGUARD_PASS="$ADGUARD_PASS" python3 -c '
+import base64, json, os, urllib.request
+r = urllib.request.Request(os.environ["ADGUARD_URL"] + "/control/filtering/status")
+r.add_header("Authorization", "Basic " + base64.b64encode((os.environ["ADGUARD_USER"] + ":" + os.environ["ADGUARD_PASS"]).encode()).decode())
+print(len(json.load(urllib.request.urlopen(r, timeout=10)).get("user_rules", [])))' 2>/dev/null || echo -1)
     if [ "$have" = "$want" ] && [ "$live" = "$(printf '%s\n' "$rules" | grep -c .)" ]; then
       echo "genkan-adguard: unchanged ($live rules)"; return 0
     fi

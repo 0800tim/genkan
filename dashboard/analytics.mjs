@@ -166,7 +166,7 @@ export async function analytics(q, days = 7) {
   const dayList = dayKeys(win, today.d);
 
   const [
-    children, ledger, catUsage, catBudgets, earn, spend, claims,
+    children, ledger, catUsage, catBudgets, catExtra, earn, spend, claims,
     svcMeta, svcLookups, svcBytes, learn, blocked, topDomains, unattributed,
   ] = await Promise.all([
     q("SELECT id,name,age,policy_tier,kind FROM children WHERE kind='child' ORDER BY age"),
@@ -181,8 +181,16 @@ export async function analytics(q, days = 7) {
              FROM category_usage WHERE day > CURRENT_DATE - $1::int`,
       [win], [], notes, "category usage (needs SELECT on category_usage)"),
 
-    safe(q, "SELECT child_id, category, daily_min FROM category_budgets",
+    // The standing budget, and today's (standing plus any extra granted for
+    // today). A grant is a row against ONE day (category_extra), so a past day
+    // is judged against the standing budget plus that day's own extra, never
+    // today's: one "unlimited today" made every day in the window look inside
+    // budget.
+    safe(q, "SELECT child_id, category, daily_min, today_min FROM category_budget_today",
       [], [], notes, "category budgets"),
+    safe(q, `SELECT child_id, day::text AS day, category, minutes
+             FROM category_extra WHERE day > CURRENT_DATE - $1::int`,
+      [win], [], notes, "extra minutes granted for a day"),
 
     // Minutes gained. quiz:% comes from the portal's graded quizzes, task:%
     // from a chore a parent approved. 'grant' (a parent bonus) is counted
@@ -217,17 +225,27 @@ export async function analytics(q, days = 7) {
     // Per-service DNS LOOKUPS. This is an activity proxy, not data volume and
     // not minutes. Longest matching domain suffix wins, so googlevideo.com
     // lands on YouTube rather than on a shorter generic match.
+    //
+    // The suffix match is done once per distinct DOMAIN, not once per lookup.
+    // Matched per row it cost rows x service domains (every LIKE tried against
+    // every lookup), about 200 ms for a 30-day window of the demo household and
+    // several times that for a real one (profiled 2026-10-17). The answer is
+    // the same: each domain still lands on its longest matching service.
     safe(q, `WITH ${IPMAP}, ${DNS},
-             hit AS (
-               SELECT DISTINCT ON (d.id) d.id, d.child_id, d.day, d.action, sd.service_id
-               FROM dns d
-               JOIN service_domains sd ON d.domain = sd.domain OR d.domain LIKE '%.' || sd.domain
-               ORDER BY d.id, length(sd.domain) DESC
+             agg AS (
+               SELECT child_id, day, action, domain, COUNT(*) AS n
+               FROM dns GROUP BY 1,2,3,4
+             ),
+             best AS (
+               SELECT DISTINCT ON (a.domain) a.domain, sd.service_id
+               FROM (SELECT DISTINCT domain FROM agg) a
+               JOIN service_domains sd ON a.domain = sd.domain OR a.domain LIKE '%.' || sd.domain
+               ORDER BY a.domain, length(sd.domain) DESC
              )
-             SELECT child_id, service_id, day,
-                    COUNT(*) AS lookups,
-                    COUNT(*) FILTER (WHERE action='blocked') AS blocked
-             FROM hit GROUP BY 1,2,3`,
+             SELECT a.child_id, b.service_id, a.day,
+                    SUM(a.n)::int AS lookups,
+                    COALESCE(SUM(a.n) FILTER (WHERE a.action='blocked'), 0)::int AS blocked
+             FROM agg a JOIN best b ON b.domain = a.domain GROUP BY 1,2,3`,
       [win], [], notes, "service lookups"),
 
     // Real bytes and real active minutes, from the nftables per-service
@@ -237,13 +255,21 @@ export async function analytics(q, days = 7) {
       [win], [], notes, "service usage"),
 
     // Learning-domain lookups: the schoolwork category's domains.
-    safe(q, `WITH ${IPMAP}, ${DNS}
-             SELECT child_id, day::text AS day, COUNT(*) AS visits
-             FROM dns d
-             WHERE d.action='allowed' AND EXISTS (
-               SELECT 1 FROM category_domains cd
-               WHERE cd.category IN ('schoolwork','education')
-                 AND (d.domain = cd.domain OR d.domain LIKE '%.' || cd.domain))
+    // Matched per distinct domain, as above.
+    safe(q, `WITH ${IPMAP}, ${DNS},
+             agg AS (
+               SELECT child_id, day, domain, COUNT(*) AS n
+               FROM dns WHERE action='allowed' GROUP BY 1,2,3
+             ),
+             learn AS (
+               SELECT a.domain FROM (SELECT DISTINCT domain FROM agg) a
+               WHERE EXISTS (
+                 SELECT 1 FROM category_domains cd
+                 WHERE cd.category IN ('schoolwork','education')
+                   AND (a.domain = cd.domain OR a.domain LIKE '%.' || cd.domain))
+             )
+             SELECT a.child_id, a.day::text AS day, SUM(a.n)::int AS visits
+             FROM agg a JOIN learn l ON l.domain = a.domain
              GROUP BY 1,2`,
       [win], [], notes, "learning visits"),
 
@@ -286,7 +312,7 @@ export async function analytics(q, days = 7) {
       day: d, online: 0, budget: 0, bonus: 0,
       gaming: 0, video: 0, social: 0, download: 0, metered: 0, other: 0,
       quiz: 0, chore: 0, earned: 0, granted: 0, penalty: 0,
-      learn: 0, blocked: 0,
+      learn: 0, blocked: 0, caps: {},
     })),
     dayIndex: new Map(dayList.map((d, i) => [d, i])),
     services: new Map(),
@@ -320,7 +346,15 @@ export async function analytics(q, days = 7) {
   }
   for (const r of learn) { const d = dayRow(r.child_id, r.day); if (d) d.learn = num(r.visits); }
   for (const r of blocked) { const d = dayRow(r.child_id, r.day); if (d) d.blocked = num(r.n); }
-  for (const r of catBudgets) { const b = bucketFor(r.child_id); if (b) b.budgets[r.category] = num(r.daily_min); }
+  for (const r of catBudgets) {
+    const b = bucketFor(r.child_id); if (!b) continue;
+    b.budgets[r.category] = num(r.today_min);
+    for (const d of b.days) d.caps[r.category] = num(r.daily_min);
+  }
+  for (const r of catExtra) {
+    const d = dayRow(r.child_id, r.day);
+    if (d && r.category in d.caps) d.caps[r.category] += num(r.minutes);
+  }
   for (const r of claims) {
     const b = bucketFor(r.child_id); if (!b) continue;
     b.choresApproved = num(r.approved); b.choresPending = num(r.pending);
@@ -358,7 +392,7 @@ export async function analytics(q, days = 7) {
     const sum = k => b.days.reduce((a, d) => a + d[k], 0);
     const lost = sum("metered");
     const gained = sum("earned");
-    const svc = [...b.services.values()].sort((x, y) => (y.lookups - x.lookups) || (y.bytes - x.bytes));
+    const svc = [...b.services.values()].sort((x, y) => (y.lookups - x.lookups) || (y.bytes - x.bytes) || String(x.service.name).localeCompare(String(y.service.name)));
     return {
       ...c, ...b,
       totals: {
@@ -569,8 +603,12 @@ export async function digest(q, ref = null) {
     safe(q, `SELECT child_id,
                COUNT(*) FILTER (WHERE reason LIKE 'quiz:%') AS quiz_n,
                COALESCE(SUM(minutes) FILTER (WHERE reason LIKE 'quiz:%'),0) AS quiz_min,
-               COUNT(*) FILTER (WHERE reason LIKE 'task:%') AS task_n,
-               COALESCE(SUM(minutes) FILTER (WHERE reason LIKE 'task:%'),0) AS task_min,
+               -- task_n is the chores a parent credited with genkan earn (by
+               -- 'agent'). An approved claim and a trusted job write a task:
+               -- event too, and those are the chores list below: counting every
+               -- task: event named them twice (fixed in genkan-report as well).
+               COUNT(*) FILTER (WHERE reason LIKE 'task:%' AND by = 'agent') AS task_n,
+               COALESCE(SUM(minutes) FILTER (WHERE reason LIKE 'task:%' AND by = 'agent'),0) AS task_min,
                COALESCE(SUM(minutes),0) AS earn_min
              FROM time_events WHERE kind='earn' AND ts >= $1::date AND ts < $2::date
              GROUP BY 1`,

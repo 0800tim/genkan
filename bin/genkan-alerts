@@ -15,7 +15,7 @@ set -uo pipefail
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 LOOKBACK="${ALERT_LOOKBACK:-15 minutes}"
 # It is an interval, and it is interpolated into SQL, so it has to look like
 # one. Operator-supplied rather than kid-supplied, but the whole point of the
@@ -70,10 +70,71 @@ esac
 # A good run retires the warnings from the bad ones before it.
 psqll "UPDATE alerts SET acknowledged=true
        WHERE category='alert-check' AND NOT acknowledged" >/dev/null 2>&1 || true
+# ---- the IP road: tor_dev -------------------------------------------------
+# A Tor client with relay addresses baked in never touches DNS, so the pass
+# above cannot see it. The firewall can: every attempt at a known relay lands
+# on a per-device counter in tor_dev, and is refused. Until 2026-10-03 nothing
+# read that counter, so the attempt was blocked and nobody was told.
+#
+# Read, then reset, so each run reports only what is new. Same nft switch as
+# the meters (container by default, NFT_NS or NFT_DIRECT for tests). No gateway
+# to ask is not an error worth an alert: the DNS pass above has already run,
+# and the island being down is genkan-health's to report, not this script's.
+GW="${GW_CONTAINER:-genkan-gw}"
+nftx(){ if [ -n "${NFT_NS:-}" ]; then ip netns exec "$NFT_NS" nft "$@"
+        elif [ "${NFT_DIRECT:-0}" = 1 ]; then nft "$@"
+        else docker exec -i "$GW" nft "$@"; fi; }
+tor_n=0
+if tor_json=$(nftx -j list set inet kids tor_dev 2>/dev/null) && [ -n "$tor_json" ]; then
+  nftx flush set inet kids tor_dev >/dev/null 2>&1 || true
+  # fd 3, not stdin: psqll is docker exec -i, which reads stdin to the end and
+  # would swallow every device after the first.
+  while read -r ip pk <&3; do
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && [[ "$pk" =~ ^[0-9]{1,12}$ ]] || continue
+    r=$(psqll "
+      WITH d AS (SELECT (SELECT id FROM devices WHERE host(reserved_ip)='$ip' ORDER BY is_active DESC LIMIT 1) AS device_id),
+      who AS (SELECT d.device_id, (SELECT child_id FROM devices WHERE id=d.device_id) AS child_id FROM d)
+      INSERT INTO alerts(child_id, device_id, severity, category, domain, detail)
+      SELECT w.child_id, w.device_id, 'warn', 'tor', NULL,
+             'Tried to reach the Tor network directly, by relay address, $pk time(s)'
+             || CASE WHEN w.device_id IS NULL THEN ' from $ip, a device Genkan does not know' ELSE '' END
+             || '. The firewall refused every attempt.'
+        FROM who w
+       WHERE NOT EXISTS (
+         SELECT 1 FROM alerts a
+          WHERE a.category='tor' AND a.ts::date = CURRENT_DATE
+            AND a.child_id IS NOT DISTINCT FROM w.child_id
+            -- Devices nobody owns are not one person: each gets its own, by
+            -- device row if Genkan has one, by address if it does not.
+            AND (w.child_id IS NOT NULL
+                 OR (w.device_id IS NOT NULL AND a.device_id = w.device_id)
+                 OR (w.device_id IS NULL AND a.device_id IS NULL
+                     AND a.detail LIKE '% from $ip, %')))
+      RETURNING 1" 2>&1)
+    case "$r" in *ERROR*) echo "genkan-alerts: the Tor counter alert failed for $ip: $(printf '%s' "$r" | grep '^ERROR' | head -1)" >&2;; esac
+    # Matched in the shell, not piped into grep -q: under pipefail an early
+    # exit reads as a failure (tools/lint-pipefail-grep.py).
+    case $'\n'"$r"$'\n' in *$'\n1\n'*) tor_n=$((tor_n+1));; esac
+  done 3< <(printf '%s' "$tor_json" | python3 -c "
+import sys,json
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+for b in d.get('nftables',[]):
+    s=b.get('set')
+    if not s or s.get('name')!='tor_dev': continue
+    for e in s.get('elem',[]) or []:
+        el=e.get('elem') if isinstance(e,dict) and 'elem' in e else e
+        if not isinstance(el,dict): continue
+        ip=el.get('val'); p=(el.get('counter') or {}).get('packets',0)
+        if isinstance(ip,str) and p>0: print(ip,p)
+")
+fi
+
 # ^1$ anchored, not a bare 1. psql -tAc prints the returned rows AND the
 # command tag, so "INSERT 0 1" also contains a 1 and an unanchored grep
 # counted it: one new alert was reported as two, every single time.
 n=$(printf '%s\n' "$rows" | grep -c '^1$' || true)
+n=$(( ${n:-0} + tor_n ))
 
 if [ "${n:-0}" -gt 0 ]; then
   echo "genkan-alerts: raised $n new alert(s)"

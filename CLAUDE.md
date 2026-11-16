@@ -23,6 +23,11 @@ MIT, no telemetry, all data stays in the house. Sibling project: unrot.
 - docs/UPGRADING.md, docs/RELEASING.md: the version scheme, how a release is
   cut, how a household updates, and exactly what a rollback cannot undo.
   config/db/load.sh is the executable copy of that order and wins any argument.
+- docs/KIDS-PORTAL.md: the kids' portal as the family server's front door.
+  The addresses it answers on, why TLS must NOT go on :443 of the gateway,
+  why the parent dashboard stays off the island, and the rule that a PIN
+  proves who is asking but never that the device is theirs. Read it before
+  touching sign-in, /me, or anything that decides who a request is.
 - LEARN-TO-EARN.md: the quizzes, the reading list, the economics, and the
   table of what is built and what is not. portal/quizzes/FORMAT.md is the
   bank format; CONTRIBUTING.md is what makes a good explanation.
@@ -40,6 +45,8 @@ MIT, no telemetry, all data stays in the house. Sibling project: unrot.
 - docs/NOTIFICATIONS.md: how alerts reach a parent's phone, the routes that
   are built and the two that are not, and the exact words that land on a lock
   screen. Read it before changing any alert wording.
+- docs/CAMERAS.md: the camera hub (live view, pan and tilt, snapshots), what
+  is built and not, and its limits. DECISIONS.md "A camera hub on the host".
 - docs/HOUSEHOLD-SECURITY.md: the IoT and household layer. What a camera,
   lock or vacuum may talk to, why cloud backup still works, and the limits.
 - research/: agent research (Omarchy, naming, AdGuard, curriculum, the
@@ -59,13 +66,15 @@ every 15s. The admin dashboard (dashboard/server.mjs) binds the tailnet on
 the HOST, outside the island. bin/genkan is the CLI the agent drives; it was
 called kidnet until 2026-08-31 and bin/kidnet remains as a compat shim.
 
-bin/ holds nineteen scripts: genkan (the control surface), kidnet (the shim),
-genkan-report (the weekly digest), genkan-quiz (the learn-to-earn bank manager),
-genkan-quiz-suggest (the evidence briefing for writing new banks, which calls
-no AI service) and fourteen background workers driven by systemd timers.
-deploy.sh installs sixteen of them and enables seven timers; two more,
-kids-iot-policy.timer and kids-summary.timer, are installed but left disabled
-because the household IoT policy is switched on deliberately
+bin/ holds genkan (the control surface), genkan-report (the weekly digest),
+genkan-quiz (the learn-to-earn bank manager), genkan-quiz-suggest (the evidence
+briefing for writing new banks, which calls no AI service), genkan-pack, the
+release scripts, the background workers the timers run, and five kidnet*
+compatibility names. Count them with `ls bin`; as of 2026-10-16 deploy.sh
+installs 24 of them and enables twelve timers (segwatch, watch and watch-digest are new); three more,
+kids-iot-policy.timer, kids-summary.timer and kids-weekly-digest.timer (a
+Monday message that the digest is ready, docs/NOTIFICATIONS.md), are installed
+but left disabled because the household IoT policy is switched on deliberately
 (docs/HOUSEHOLD-SECURITY.md) and the nightly AI note is the one worker that can
 make an outbound request, so it runs only when a parent has turned the card
 on, set a key and enabled the timer by hand (PRIVACY-CHARTER.md P1,
@@ -89,7 +98,11 @@ the way a person does, tags stripped, because the speed test said HEARTH for
 four days after the rename: its heading was HEA<span>R</span>TH so no search
 for the string ever found it), check-pages.sh (fetches every dashboard
 page and node --checks each inline script, because one unescaped \n in a
-template literal once left the devices page with no working buttons) and
+template literal once left the devices page with no working buttons),
+portal-a11y.py (contrast, tap target height and reading level of the kids'
+portal, computed from the HTML and CSS it serves, no browser),
+coverage.sh (runs the suites and reports which bash commands and dashboard
+lines they ran, from bash's own tracing and node's own coverage) and
 enable-https.sh.
 
 The learn-to-earn content is the largest part of the repo by volume: over 40
@@ -120,16 +133,51 @@ the kids_unclaimed nft set) are both OFF BY DEFAULT and must stay that way.
 - Never commit anything commercial; that lives outside this repo.
 - After ANY change to bin/genkan-upgrade, bin/genkan-rollback,
   bin/genkan-health or bin/genkan-release-lib.sh: run sudo
-  test/release-test.sh (42 checks, throwaway clone and throwaway database).
+  test/release-test.sh (42 checks, throwaway clone and throwaway database),
+  and for genkan-health also test/health-test.sh (25 checks, the real script;
+  release-test only uses a stand-in for it).
   NEVER test an upgrade or a rollback against the live gateway.
 - After ANY change to kids.nft, gateway/ or genkan: run
-  sudo test/firewall-test.sh (46 checks) and sudo test/container-test.sh
-  (26 checks). Both must pass 100% before commit. After ANY change to
-  config/db/ or bin/genkan-prune: test/schema-test.sh (103 checks, which
+  sudo test/firewall-test.sh (86 checks) and sudo test/container-test.sh
+  (37 checks). Both must pass 100% before commit. After ANY change to
+  config/db/ or bin/genkan-prune: test/schema-test.sh (122 checks, which
   run the pruner end to end on the throwaway) and test/db-role-test.sh
-  (105 checks), neither needing root. After ANY change to something that
-  raises an alert or to bin/genkan-dnslog: test/alerts-test.sh (20 checks,
-  five of which push one AdGuard-shaped entry through the real ingest). Run suites ONE AT A
+  (161 checks), neither needing root. After ANY change to something that
+  raises an alert or to bin/genkan-dnslog: test/alerts-test.sh (28 checks,
+  five of which push one AdGuard-shaped entry through the real ingest). After
+  ANY change to dashboard/analytics.mjs or the Trends page:
+  test/analytics-test.sh (8 checks, no root). After
+  ANY change to dashboard/portal*.mjs: test/portal-test.sh (82 checks, its own
+  database and its own portal on a loopback port; quiz and job earnings, the
+  daily cap and device claiming included). After ANY change to anything that
+  credits minutes: test/earn-test.sh (31, the dashboard's controls) and
+  test/money-cli-test.sh (29, genkan's time verbs, run as kids_agent). After
+  ANY change to the nightly AI note or aiBrief: test/ai-summary-test.sh (18,
+  what would leave the house, through a fake claude; nothing is ever sent). After
+  ANY change to the child page's suggested rewards: test/kid-rewards-test.sh (8,
+  the suggested grant's "from X to Y" against what genkan grant then does). After
+  ANY change to dashboard/notify.mjs: test/notify-api-test.sh (20, the
+  Notifications page's controls, and no route's secret on the page). After
+  ANY change to tools/publish.sh: test/publish-test.sh (26, a throwaway clone
+  and a throwaway public repo; every leak it names refused). After
+  ANY change to bin/genkan-pack or the dashboard's shelf: test/pack-cli-test.sh
+  (17; a shelf file is a stranger's text, and one planted there must run
+  nothing), and for how the portal reads a file bank test/file-bank-test.sh
+  (11). After ANY change to
+  dashboard/server.mjs's request handling or any page: test/dashboard-auth-test.sh (19
+  checks, demo mode so no control can run), and for any page test/a11y-test.sh
+  (9 checks over 20 pages: headings, names, ids, keyboard reach; and on 16
+  portal pages, contrast through every translucent layer and 44px tap targets,
+  from tools/portal-a11y.py). After ANY change to
+  speedtest/: test/speedtest-test.sh (5, a stand-in internet on loopback).
+  After ANY change to bin/genkan-watch or its schema: test/watch-test.sh (25,
+  stand-ins for genkan-health and systemctl). After ANY change to
+  dashboard/recorder.mjs or dashboard/playback.mjs: test/recording-test.sh
+  (55, a real test-pattern stream and a stand-in S3 store that checks every
+  signature with botocore) and test/cameras-test.sh. After ANY change to
+  bin/genkan-devicescan or bin/genkan-classify: test/devicescan-test.sh (13,
+  an AdGuard stand-in; a device's hostname is a child's input).
+  Run suites ONE AT A
   TIME: several build a throwaway database or a namespace with a fixed
   name, so two at once collide and report failures that are not real.
 - Never oversell. If a feature is half built, say which half. The project's
@@ -137,17 +185,65 @@ the kids_unclaimed nft set) are both OFF BY DEFAULT and must stay that way.
 - Style: NZ English, plain language, no em or en dashes as punctuation.
 - Commit locally per unit of work with the standard trailers; do not push.
 
+## Traps that have bitten
+
+**Never install `genkan` under the name `kidnet`.** `/usr/local/bin/kidnet` must
+be the one-line shim deploy.sh writes (deploy.sh line ~132), not a copy of the
+CLI. `genkan-meter` resolves its CLI with `command -v kidnet`, so a stale copy
+there silently freezes the metering path at whatever date it was installed,
+while `genkan` itself looks perfectly up to date. This happened on 2026-09-09
+and was not noticed until 2026-09-24: the meter ran a fortnight-old CLI and the
+audit-source fix never reached it. After touching bin/genkan, install it as
+`genkan` only, and check `head -3 /usr/local/bin/kidnet` says "exec".
+
+**`genkan schedule extend` used to grant the rest of the night (fixed
+2026-10-03).** An extension lifts the bedtime block (`set_by='schedule-lifted'`),
+and when it ran out the release step took that lift for a parent's release and
+honoured it until morning. On 2026-09-23 thirty minutes granted at 20:38 left
+the child online all night. The release step now ignores a category the worker
+itself lifted. test/schedule-test.sh carries the regression ("THE EXTENSION
+MUST END"). Any change to the release step must keep that test green.
+
+**Out of time at bedtime got the night (fixed 2026-10-21).** The release step
+took any unblock it had not done itself for a parent's "on", so the meter's
+midnight lift (`new-day`) or a quiz passed in bed (`earned-back`) released a
+child who ran out of time before bedtime, until morning. A release is now only
+`set_by='agent'`. Any change to the release step keeps test/schedule-cli-test.sh
+sections 8 and 9 green as well as schedule-test's extension check.
+
+**Every `psqll` reads `</dev/null`.** `docker exec -i` reads stdin to the end, so
+a `psqll` inside a `while read` loop fed on stdin swallows every line after the
+first. That is how, until 2026-10-03, the category and service meters charged
+only ONE child in any minute two were online. A new script's `psqll` copies the
+`</dev/null`; test/meter-test.sh's "two children in the same minute" check is
+the regression.
+
+**A suite that writes to `kids_network` is switching the real family.** The
+live gateway rebuilds the real firewall from that database every 15 seconds,
+so "the firewall half runs in a namespace" protects nothing. On 2026-10-03
+roles-test cut the house for real and relabelled two bedtimes as parent blocks
+(which the morning lift skips), and iot-policy-test raised alerts about the real
+camera on the family dashboard. They, meter-test and service-meter-test now
+build their own database, as schedule, alerts, notify, tor and package already
+did, and adguard-test now starts its own AdGuard container (it used to clear
+every real child's blocks with one UPDATE). As of 2026-10-03 no suite touches
+the live household; keep it that way.
+
 ## Live state on this box
 
 Deployed and running. Containers genkan-gw, genkan-adguard, genkan-portal
-and genkan-speedtest are up; kids-nic-warden.service plus FIVE timers (meter,
-metering, services, devicescan, dnslog). deploy.sh enables six: this box has
-no kids-tor-sync.timer installed, so the daily relay refresh is not running
-here even though the repo ships it. kids-iot-policy.timer is installed by
-deploy.sh and left disabled on purpose. Dashboard: systemd --user
+and genkan-speedtest are up; kids-nic-warden.service plus NINE timers, all
+enabled as of 2026-10-16 (meter, metering, services, devicescan, dnslog,
+tor-sync, prune, schedule, notify). The tenth, kids-segwatch, arrives with the
+next deploy of the 2026-10-16 merge, with kids-watch and kids-watch-digest
+(bin/genkan-watch: the job that turns "something quietly stopped" into one
+alert; test/watch-test.sh). Units are installed with this repo's path
+rewritten in (deploy.sh unit()), so a clone elsewhere works. kids-iot-policy.timer is not installed on
+this box at all. Check with `systemctl list-timers --all 'kids-*'` rather than
+trusting this line. Dashboard: systemd --user
 kids-dashboard.service (private network :8899, unit lives on the box; the repo
 ships an EXAMPLE at config/systemd-user/genkan-dashboard.service that nothing
-installs), with genkan-dashboard-tls.service fronting it on :8443. Its pages
+installs), with genkan-dashboard-tls.service fronting it on :8444 (8443 went to another project on this box in November 2026). Its pages
 are Home, Right now, Week, Trends, Analytics and logs (dashboard/
 analytics-page.mjs: lookups over time, blocked by reason, top sites, the
 meter's minutes, and the filterable dns_log itself), Learn to earn, Devices,

@@ -1,0 +1,7 @@
+[Unit]
+Description=Genkan segment watch (every ten minutes)
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=10min
+[Install]
+WantedBy=timers.target

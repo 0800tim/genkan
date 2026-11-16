@@ -14,7 +14,7 @@ that timers run, plus `genkan-report`, `genkan-quiz`, `genkan-quiz-suggest` and
 `genkan-pack`, which you run when you want to read something or to change what
 the kids can learn from.
 
-`deploy.sh` installs sixteen of them into `/usr/local/bin`. `genkan-report`,
+`deploy.sh` installs 22 of them into `/usr/local/bin` (as of 2026-10-03; `grep -c 'install -m 0755 "$R/bin/' deploy.sh` is the true count). `genkan-report`,
 `genkan-quiz`, `genkan-quiz-suggest` and `genkan-pack` are not among them: run
 those from the repo, because they read files that live there.
 
@@ -28,6 +28,7 @@ those from the repo, because they read files that live there.
 | [`genkan-quiz`](#genkan-quiz) | you, or your agent | manage the learn-to-earn quiz banks |
 | [`genkan-quiz-suggest`](#genkan-quiz-suggest) | you, or your agent | brief an agent on what one child should be quizzed on next |
 | [`genkan-pack`](#genkan-pack) | you | install, list and remove learning packages other people wrote |
+| [`genkan-cameras`](#genkan-cameras) | you | the camera hub's stream server: write its config, start, stop, check |
 | [`genkan-meter`](#genkan-meter) | `kids-meter.timer` | ticks a minute off each active child's daily budget |
 | [`genkan-schedule`](#genkan-schedule) | `kids-schedule.timer` | applies scheduled bedtimes, and lifts them in the morning |
 | [`genkan-catmap`](#genkan-catmap) | `kids-metering.timer` | learns which addresses are gaming, video or a download |
@@ -106,9 +107,17 @@ set and records it in `category_state`. A blocked device keeps DHCP, DNS, the
 captive portal and the safety net: it does not fall off the network, it lands
 on the "time's up" page.
 
-    genkan dinner        # everyone but the adults, plus the shared devices
-                         # ticked for dinner
-    genkan resume        # and back on again
+    genkan dinner [min]  # everyone but the adults, plus the shared devices
+                         # ticked for dinner. 60 minutes, at most 240.
+    genkan resume        # end it early
+
+**Dinner lifts itself** (since 2026-10-03, branch `dinner-ends-itself` until
+merged). Like the whole-house cut it is one timestamp in `dinner_state`, read
+by `blocked_device_ips`, and nothing is written against any child. So it ends
+on its own, a dinner pressed during a bedtime leaves the bedtime a bedtime, and
+`resume` takes out only the addresses nothing else still blocks: it cannot end
+a bedtime, a parent's off or time that has run out. A child caught by it sees
+"Family time" on the portal, with the time it comes back.
 
 ### The whole-house cut
 
@@ -217,7 +226,9 @@ return a personal device, and `test/schema-test.sh` proves that too.
 
     genkan time    [kid]                    minutes left today, or everybody
     genkan bonus   <kid> <min> [why]        grant general minutes, reopens the internet
-    genkan grant   <kid> <gaming|video> <min>   grant minutes to ONE category
+    genkan grant   <kid> <gaming|video|social> <min>   extra minutes for ONE category, TODAY only
+    genkan budget  <kid> <gaming|video|social> <min|none>   the standing daily limit
+    genkan unlimited <kid>                  no limits for the rest of today (bedtime stays)
     genkan earn    <kid> <task|min>         credit a named task's minutes, or a raw number
     genkan penalty <kid> <min> [why]        dock minutes
     genkan spend   <kid> <min>              consume minutes; at zero, cuts or slows
@@ -241,10 +252,21 @@ which stamps `set_by='agent'` over whatever was in the row, so a chore approved
 at half past ten cancelled that child's bedtime. Time can be earned; bedtime
 cannot be bought. The dashboard's chore approval calls this same verb.
 
-`grant` is the per-category equivalent: it raises `category_budgets.daily_min`
-for gaming or video by that many minutes and clears an over-budget block for
-that category. It will not clear a block a parent set, only one the meter set
-(`set_by='over-budget'`). Any other category name is refused.
+`grant` is the per-category equivalent, **for today only** (since 2026-10-03,
+branch `grant-is-for-today` until merged). It adds a row for today's date in
+`category_extra`, and the meter enforces `category_budget_today`: the standing
+budget plus today's extra. Tomorrow simply has no row, so nothing needs putting
+back. It clears an over-budget block for that category, never one a parent set.
+Before this it raised `category_budgets.daily_min` itself, so thirty extra
+minutes once became thirty extra minutes every day. `budget` sets the standing
+amount; `none` removes the limit.
+
+`unlimited` is the whole of "no limits for the rest of today": the general
+allowance (stored as 999 for today only) and every category budget the child
+has, with any out-of-time or over-budget block lifted. It never lifts a bedtime
+or a block a parent set, and tomorrow starts normally. `genkan time` now says
+"no limit today" for this and keeps "teen tier" for the teen tier, and lists
+each category with today's used, limit and extra.
 
 `earn <kid> <task>` looks the task up in the `tasks` table with a fuzzy `ILIKE`
 match and uses its minutes. If nothing matches, the argument is treated as a
@@ -432,6 +454,33 @@ camera, lock, speaker and vacuum is allowed to talk to. Read
     genkan guest back <name>            they are visiting again
     genkan guest list                   the visitors here right now
 
+### The kids' portal
+
+    genkan pin set <kid> <pin>          give a child a portal sign-in PIN
+    genkan pin clear <kid>              take it back
+    genkan pin unlock                   clear failed attempts after a lock-out
+    genkan pin earn on|off              whether a PIN session alone may earn, from any device (default off)
+    genkan pin status                   who has a PIN, and recent failures
+
+The portal knows a child by the device they are holding, matched against that
+device's reserved address. That is what makes earning ungameable, and it stays
+exactly as it was. A PIN adds the other half: signing in as yourself, so a
+child on the family iPad, or on a device nobody has assigned yet, can still
+open `http://genkan.home/me` and see their own record.
+
+**A PIN never lets a child earn from a device that is not theirs.** Siblings
+learn each other's PINs, so a PIN that could earn would be a PIN that could
+farm a brother's minutes. A session unlocks reading, and writing stays bound
+to the device. `docs/KIDS-PORTAL.md` section 5 has the argument.
+
+`set` takes four to eight digits and refuses the handful everybody guesses
+first (1234, 0000, and the repeated digits). The PIN is salted and hashed
+before it is stored, never kept as a number, and setting one rolls the portal's
+signing secret, which signs out every child everywhere. `unlock` is for the
+parent standing next to a child who has just locked themselves out: ten wrong
+PINs from one address in fifteen minutes stops that address being answered,
+and this clears the count.
+
 `forget` removes a device row. A phone that randomises its address leaves one
 behind every time it rotates, so a household that never clears them cannot
 read its own Devices page. It refuses a device that has been named or given an
@@ -614,7 +663,19 @@ skipped), then calls `genkan spend <kid> 1`. At zero, `genkan` blocks their
 internet and marks the block `set_by='out-of-time'`, which is the only kind of
 block a quiz can lift.
 
-This is the whole-internet minute meter. A minute is charged only when a device of the child's answered on the wire in the last three minutes (devices.active_at, kernel REACHABLE), never off the back of a DHCP lease. Per-category minutes are counted
+This is the whole-internet minute meter. A minute is charged only when a device
+of the child's moved at least `GENERAL_ACTIVE_BYTES` in that minute, read from
+the `any_dev` counter in the gateway and reset each tick. Being on the wifi is
+not enough: an idle device answers the network all day. If the counter cannot
+be read, that minute falls back to presence (devices.active_at) and says so on
+stderr. See METERING.md, "A minute is traffic, not presence".
+
+| Variable | Default | Effect |
+|---|---|---|
+| `GENERAL_ACTIVE_BYTES` | `512000` | bytes in a minute, both directions, that count as using the internet |
+| `GW_CONTAINER` / `NFT_NS` / `NFT_DIRECT` | as for catmeter | |
+
+Per-category minutes are counted
 separately by `genkan-catmeter`.
 
 ---
@@ -629,8 +690,20 @@ separately by `genkan-catmeter`.
     genkan-schedule extend <kid> <min>               tonight only, no schedule edited
     genkan-schedule tonight <kid>                    start tonight's bedtime again after a parent turned it on
     genkan-schedule holiday <from> <to> [name]       no bedtimes between those dates
-    genkan-schedule holiday late <from> <to> <min> [name]
+    genkan-schedule holiday late <from> <to> <min> [name] [kid]
     genkan-schedule holiday clear                    end every override window now
+
+An override names one child if you give a name, and the whole house if you do
+not. School holidays are the case that needs it: an eleven year old's bedtime
+moving out half an hour does not mean the sixteen year old's eleven o'clock
+should move too. `late` SHIFTS whatever the schedule already says, so a night
+that is already later stays later by the same amount again: with weekends at
+21:00 and a +30 holiday, holiday weekends land at 21:30.
+
+New Zealand term dates are published by the Ministry of Education, and only
+Terms 2 and 3 are fixed. Schools choose their own Term 4 finish and Term 1
+start within a range, so the summer window has to come from your own school's
+calendar rather than from a national date.
 
 Run every minute by `kids-schedule.timer`, and reachable as `genkan schedule
 ...`. The dashboard's Family page sets the same rows through `/api/schedule`.
@@ -851,6 +924,82 @@ hides destinations entirely.
 
 ---
 
+## genkan-segwatch
+
+No arguments. Run every ten minutes by `kids-segwatch.timer`.
+
+The segment guard (gateway/entrypoint.sh) listens once, at start-up, and
+refuses to bring the island up on a wire another router is already serving.
+This is the same eight-second listen on a running island, with the guard's own
+filter and the gateway's own address left out, as `genkan ap-check` does.
+
+Anything heard raises one URGENT `segment` alert, at most one an hour, and the
+notifier words it for a lock screen ("another router is on the kids wifi").
+**It alerts and nothing else.** It never takes the island down: failing closed
+is right at start-up, when nothing is serving yet, and wrong at three in the
+morning on the strength of eight seconds of capture. On 2026-09-18 a bridged
+Deco ran two DHCP servers against each other from about 03:20 and nobody knew
+until the business network broke at 07:30. This would have said so within ten
+minutes.
+
+**First, the house side.** This box is on the house network too
+(`UPLINK_IFACE`, or the default route's interface), so it compares that side's
+neighbour table with the hardware addresses of every child's device. A child's
+device seen there is a `house-lan` WARNING naming the child and the device, at
+most once per device every six hours. It is a warning, not urgent, because a
+parent may have put a device there on purpose. Run on the live box on
+2026-10-03 it found one child's iPad and Chromebook and another child's phone.
+
+It asks the card for a cable signal before it listens. **No signal is an URGENT
+`gateway` alert, at most every six hours, never a quiet wire:** from about 23:34
+on 2026-09-30 the card had no carrier for two days, the kids' access point was
+on the house network, and an eight-second listen on a dead card hears nothing,
+which is exactly what a healthy quiet wire sounds like.
+
+An island that is not up at all is reported by the gateway itself, so this exits
+quietly then. A capture that cannot run exits non-zero and says so, because
+"could not listen" must never look like a quiet wire.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `SEGWATCH_SECS` | `8` | how long to listen |
+| `UPLINK_IFACE` | the default route's interface | the house side, read from config.env by the unit |
+| `GW_CONTAINER` | `genkan-gw` | |
+
+`test/container-test.sh` section 2b proves it against a real gateway container:
+quiet wire, rogue DHCP server, no second alert within the hour, island still up.
+
+---
+
+## genkan-watch
+
+    genkan-watch            one pass (kids-watch.timer, every five minutes)
+    genkan-watch digest     the morning list (kids-watch-digest.timer, 07:30)
+    genkan-watch status     what it currently thinks is wrong, and since when
+
+The one job that watches the others. Each pass runs `genkan-health --json`
+(which also keeps the dashboard's cached answer fresh), asks systemd whether
+each enabled `kids-*` job's last run failed or its timer has stopped firing,
+looks for notification routes that keep failing, and checks there is a copy of
+the database less than a month old. It keeps how long each problem has lasted
+in `watch_state` (config/db/schema-watch.sql) and follows the household
+alerting rules:
+
+- a FAIL lasting two passes (ten minutes) raises one URGENT `watch` alert,
+  repeated at most once a day ("Still not fixed: ...");
+- a WARN never alerts by itself; the 07:30 digest lists each that has lasted
+  half an hour, as one `watch-digest` alert, naming the same one at most weekly;
+- a `watch-clear` alert only for a problem that was alerted on;
+- anything that clears inside ten minutes is logged and nothing else.
+
+It writes rows to `alerts` and never sends anything; genkan-notify delivers
+them by the household's routes. Every pass logs one JSON line to the journal
+(`journalctl -u kids-watch -o cat`), plus a line per change and per alert. It
+writes `/var/lib/genkan/watch.json` as a heartbeat: when that is more than
+twenty minutes old the dashboard footer says the watch has stopped, because
+that is the one failure it cannot alert on. Settings: `WATCH_FAIL_RUNS` (2),
+`WATCH_WARN_MIN` (30), `GENKAN_BACKUP_GLOBS`.
+
 ## genkan-devicescan
 
 No arguments. Run every minute by `kids-devicescan.timer`.
@@ -1001,6 +1150,7 @@ outage, set the lookback for one run:
     genkan-notify list                    the routes, their state and their last result
     genkan-notify test <route>            send a harmless test message now
     genkan-notify log [n]                 the last n attempts, good and bad
+    genkan-notify digest [YYYY-MM-DD]     queue last week's digest as one alert; the next run sends it
     genkan-notify add <kind> <name> [options]
     genkan-notify set <name> [options]
     genkan-notify on <name> | off <name> | remove <name>
@@ -1222,8 +1372,13 @@ ever add a restriction. `@kids_allow` is returned from at the top, so no policy
 here can touch the safety net.
 
 `set` fields: `internet_out` (`none`, `vendor`, `full`), `inbound_from_wan`,
-`talk_to_iot`, `talk_to_personal`, `reachable_from_personal` (yes or no), and
-`vendor` (a row in `vendor_clouds`).
+`talk_to_iot`, `talk_to_personal`, `reachable_from_personal`,
+`reachable_from_hub`, `bark_alerts` (yes or no), and `vendor` (a row in
+`vendor_clouds`). `bark_alerts` asks the camera hub's bark listener to listen to
+that camera (docs/CAMERAS.md); it is picked up within five minutes.
+`reachable_from_hub` lets the camera hub on this host open RTSP (554) and
+ONVIF (2020) to that one camera; the gateway reads it within 15 seconds, so it
+needs no `apply`. See DECISIONS.md, "A camera hub on the host".
 
 | Variable | Default | Effect |
 |---|---|---|
@@ -1502,7 +1657,26 @@ system. These are run by hand from the repo.
 | `tools/validate-quizzes.mjs` | checks every bank in `portal/quizzes` against the format: valid JSON, four choices, an in-range `answer_index`, ids unique, difficulty labelled on all questions or none, and the bank at least 4x `questions_per_round` |
 | `tools/worktree-snapshot.sh` | snapshots the working tree to a private git ref, so a bad git command cannot destroy uncommitted work |
 | `tools/publish.sh` | the pre-publish scan: looks for real MACs, addresses, names and secrets in tracked files before anything goes public |
-| `tools/enable-https.sh` | fetches a tailnet certificate and puts Caddy in front of the dashboard on :8443 |
+| `tools/enable-https.sh` | fetches a tailnet certificate and puts Caddy in front of the dashboard on :8444 |
+| `tools/a11y-check.py` | reads served pages the way a screen reader and a keyboard meet them: lang, headings, names for controls, buttons, links and images, duplicate ids, click-only elements. No browser |
+| `tools/screenshots.py` | every dashboard and portal page at 390 and 1280 px, light and dark, flagging any page that scrolls sideways. Needs Playwright; dev servers only |
+| `tools/coverage.sh` | runs the suites while recording which bash commands and which dashboard lines they ran, then reports per file (`tools/coverage-report.py` says how it counts) |
+
+### tools/coverage.sh
+
+    tools/coverage.sh [--out DIR] [--root] [suite ...]
+
+No coverage tool is installed and none is needed. `BASH_ENV` points every bash a
+suite starts at a two-line file that traces into a file of its own, and
+`NODE_V8_COVERAGE` collects node's own block coverage, with
+`tools/coverage-node-hook.mjs` so a server stopped with `kill` still writes it.
+Bash is counted per command, not per line, because a command spread over
+several lines is traced at its first line or its last depending on the command.
+Code run inside a container is not seen, and `test/tor-test.sh` loads
+`genkan-tor-sync` as text through `eval`, so that script reads as unrun.
+A full run with `--root` takes about fifteen minutes on an idle box. On a box
+short of memory the meter suite slows badly, and its "an over-budget block
+lifts on the new day" check has failed under that load and passed when rerun.
 
 ### tools/worktree-snapshot.sh
 
@@ -1547,6 +1721,38 @@ what a family runs.
 
 ---
 
+## genkan-cameras
+
+```
+genkan-cameras render [--dry-run]   write go2rtc's config (--dry-run prints it, logins masked)
+genkan-cameras up                   write the config and start go2rtc
+genkan-cameras down                 stop go2rtc
+genkan-cameras status               which cameras it serves, and whether each is connected
+genkan-cameras logs [n]             go2rtc's recent log, every login masked
+genkan-cameras barklog [n]          the bark listener's recent log
+genkan-cameras add <ip|mac>         put a camera on the hub: asks for its name and its camera
+                                    account login (typed at the box, never into a web page), saves
+                                    the login in secrets.env keyed by MAC, names it, sets
+                                    reachable_from_hub, and starts the stream server with it
+genkan-cameras cloud-setup          set up the encrypted cloud copy of recordings: asks for your
+                                    bucket's endpoint, name, access key and secret (not echoed),
+                                    makes the age key (private half to its own file, for your
+                                    password manager), saves secrets.env, and runs cloud-test
+genkan-cameras cloud-test           send one small file to the cloud store and delete it again
+```
+
+The camera hub's stream server (docs/CAMERAS.md). Run from the repo; deploy
+installs nothing for it and never starts it. The cameras are those named with
+`genkan iot set <camera> reachable_from_hub yes`, read from `hub_camera_ips`,
+the same view the gateway's firewall set comes from. Logins come from
+`secrets.env`, read as data and never sourced: `GENKAN_CAMERA_<MAC>_USER` /
+`_PASS` (the MAC without colons, in capitals) or `GENKAN_CAMERA_USER` / `_PASS`
+for every camera, and `GENKAN_GO2RTC_PASS` for go2rtc's API. A camera with no
+login is named and left out. The config goes to
+`/var/lib/genkan/cameras/go2rtc.yaml`, mode 0600, with every go2rtc server off
+except the API, which is on 127.0.0.1 behind that password even for local
+requests. Nothing it prints carries a password, raw or URL-encoded.
+
 ## genkan-health
 
 ```
@@ -1574,10 +1780,12 @@ What it checks, in this order:
 | name lookups | a real DNS question, put on the wire to the resolver inside the island, gets no usable answer |
 | the children's page answers | an HTTP request to the portal on the island does not come back 200 |
 | the network card | `kids0` is not present inside the gateway, so there is no island at all |
+| the kids' network's lookups | nothing on the island has a recorded lookup in six hours. A note, never a failure. It says "no record" rather than a date when there has never been one, and counts devices on the wire with a private (randomised) wifi address, because those are filed as guests and guests' lookups are not recorded |
 | the records | the database cannot be read as `kids_agent` |
 | the safety net | `always_allow` has no `scope='safety'` rows, **or** the live `kids_allow` set is empty. Both, because a row in the database and an address in the firewall are two different facts and only the second one saves anybody |
 | the background jobs | any enabled `kids-*.timer` has stopped, so time silently stops being counted |
 | the Tor relay list | it is more than seven days old. A note, never a failure |
+| the dashboard's HTTPS certificate | it runs out within 14 days, has run out, or cannot be read. A note, never a failure, and nothing at all when HTTPS was never set up (`GENKAN_TLS_CERT`, default `/var/lib/genkan/tls/genkan.crt`) |
 
 The DNS and portal probes run inside the gateway's network namespace, because
 from the host there is no route to either. They use `python3`, which is already
@@ -1685,21 +1893,51 @@ as a hard failure. That combination matters more than it sounds: a negative
 assertion whose probe never ran reports PASS, and eleven isolation guarantees
 were doing exactly that on any machine without netcat. See DECISIONS.md.
 
-    sudo test/firewall-test.sh        46 checks: the shipped ruleset, real packets, three namespaces
-    sudo test/container-test.sh       26 checks: the real image, containment, replug, segment guard
-    sudo test/roles-test.sh          108 checks: the household roles, who each scope reaches, and the 11pm scenario
+    sudo test/firewall-test.sh        86 checks: the shipped ruleset, real packets, three namespaces
+    sudo test/container-test.sh       37 checks: the real image, containment, replug, segment guard
+    sudo test/roles-test.sh          117 checks: the household roles, who each scope reaches, and the 11pm scenario
     sudo test/release-test.sh         42 checks: an upgrade, a failed upgrade, and getting back off it
-    sudo test/iot-policy-test.sh      39 checks: the household IoT policy, real packets, six namespaces
-    sudo test/meter-test.sh            8 checks: category minutes, budget enforcement, grant
+    sudo test/iot-policy-test.sh      53 checks: the household IoT policy, real packets, six namespaces
+    sudo test/meter-test.sh           34 checks: category minutes, budget enforcement, grant, two children in one minute
     sudo test/service-meter-test.sh    6 checks: per-service bytes, active minutes, idle ignored
-    test/schema-test.sh              103 checks: a fresh install, every schema file into an empty database, and the pruner end to end
-    test/db-role-test.sh             105 checks: the CLI's role cannot leave the database it is given
-    test/schedule-test.sh             57 checks: bedtimes, the morning restore, and who may lift what
-    test/notify-test.sh               41 checks: what may reach a phone, and what may never reach a lock screen
-    test/package-test.sh              31 checks: a community learning package treated as hostile input
-    test/alerts-test.sh               15 checks: a flagged domain raises one alert, and a broken check says so
+    test/schema-test.sh              122 checks: a fresh install, every schema file into an empty database, a reload over a household, and the pruner end to end
+    test/db-role-test.sh             161 checks: the CLI's role cannot leave the database it is given
+    test/schedule-test.sh             63 checks: bedtimes, the morning restore, and who may lift what
+    test/webpush-test.sh              26 checks: the dashboard as a phone app, push encrypted for one phone, through a route to a stand-in push service
+    test/notify-test.sh               64 checks: what may reach a phone, what may never reach a lock screen, the weekly digest, and command routes
+    test/barkwatch-test.sh            20 checks: the bark rule on made-up seconds, then a dog recording through a stand-in camera and the hub to one alert (skips the chain without its recordings)
+    test/recording-test.sh            55 checks: recording on motion against a real test-pattern stream: the seconds before, nothing else kept, pieces signed (checked by botocore), encrypted and sent as made, outages, both keeping times, delete, playback
+    test/cameras-test.sh              108 checks: the camera hub's page, ONVIF controls and stream proxy against stand-ins, and genkan-cameras render
+    test/notify-api-test.sh           20 checks: the Notifications page's controls store what they say, agree with genkan-notify, and never show a route's secret
+    test/publish-test.sh              26 checks: tools/publish.sh refuses every leak it names, binaries included, and --check never publishes
+    test/catmap-test.sh               12 checks: the address learners tag only what they should; the ambiguity guard and the CDN front doors
+    test/pack-cli-test.sh             17 checks: genkan-pack list, --force, --off and refusals, and a hostile shelf file that runs nothing
+    test/schedule-cli-test.sh         24 checks: genkan-schedule's verbs as a parent types them, and out of time at bedtime never gets the night
+    test/file-bank-test.sh            11 checks: a file bank's numbers and links are not trusted; every shipped bank still served
+    test/package-test.sh              32 checks: a community learning package treated as hostile input
+    test/bank-import-test.sh          54 checks: a whole JSON bank into the database, the validator's rules, nothing cut, every word text; a bank's school years and the note on why
+    test/adguard-seed-test.sh         19 checks: AdGuard's password hash goes outside git, and a box with it in the tracked file is cleaned
+    test/quiz-cli-test.sh             25 checks: genkan-quiz list, validate, install, remove, stats and reload, in a scratch bank directory
+    test/quiz-suggest-test.sh         17 checks: genkan-quiz-suggest's briefing, read only, and nothing on the watch list in it
+    test/alerts-test.sh               28 checks: a flagged domain raises one alert, and a broken check says so
     test/tor-test.sh                  25 checks: the relay list reaches the firewall, and says so when it does not
-    ADGUARD_PASS=... test/adguard-test.sh    9 checks: the DNS layer, via AdGuard's own check_host API
+    test/adguard-test.sh              16 checks: the DNS layer, via its own AdGuard's check_host API
+    test/portal-test.sh               82 checks: who a request is, PINs (and pin earn), quiz and job earnings, a child suggesting a goal, the cap, device claiming, run as kids_portal
+    test/dashboard-auth-test.sh       22 checks: every control behind the token, no cross-site presses, and a gateway that will not listen cannot crash it
+    test/analytics-test.sh             8 checks: Trends judges each day against its own budget; the Week page counts each chore once
+    test/earn-test.sh                 31 checks: approving a job pays that child's price, once; prices refuse nonsense
+    test/money-cli-test.sh            29 checks: bonus, penalty, spend, earn, grant, budget, unlimited move exactly what they say
+    test/kid-rewards-test.sh           8 checks: the child page's suggested grant says the cap genkan grant will really leave
+    test/ai-summary-test.sh           18 checks: what the nightly AI note would send, and when it sends nothing
+    test/speedtest-test.sh             5 checks: the speed test cannot be used to spend the household's connection
+    test/watch-test.sh                25 checks: the watch alerts on what stays broken, once, and on nothing else
+    test/health-test.sh               25 checks: the real genkan-health against a broken stand-in household, and the watch on top
+    test/devicescan-test.sh           13 checks: leases become devices; a hostile hostname or a reused address stops nothing
+    test/a11y-test.sh                  9 checks: every page read the way a screen reader and a keyboard meet it; the portal's contrast and tap targets
+    test/e2e-test.sh                  68 checks in a browser: a child earns time, a parent presses the buttons (Playwright with Chromium)
+    test/voice-images-test.sh         12 checks: every voice image exists, starts with the compose file's arguments, and piper speaks
+    test/demo-test.sh                 37 checks: the real reseed, the demo as kids_app and kids_portal, each visitor's POST budget on both servers
+    test/verbs-test.sh                71 checks: the slow lane, allow-sync and every other verb no suite ran, and genkan-report
 
 Run them one at a time. Several build a throwaway database or a namespace with
 a fixed name, so two at once collide and report failures that are not real.
@@ -1708,10 +1946,9 @@ a fixed name, so two at once collide and report failures that are not real.
 `genkan-share-gateway` service is running, because that service adds host NAT
 for the island subnet on purpose.
 
-The ones that do not need root: `schema-test.sh`, `db-role-test.sh`,
-`schedule-test.sh`, `notify-test.sh`, `package-test.sh`, `alerts-test.sh`,
-`tor-test.sh` and `adguard-test.sh`.
-`adguard-test.sh` is the only one that needs the island profile up.
+The ones that do not need root: every one above without `sudo`.
+`tools/coverage.sh` runs them (and, with `--root`, the rest) while recording
+which lines of `bin/` and `dashboard/` they actually ran.
 
 `schema-test.sh` creates a throwaway database, loads every file through
 `config/db/load.sh` in order, asserts the tables, views and defaults a fresh

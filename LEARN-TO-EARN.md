@@ -67,7 +67,7 @@ carries an explanation and a difficulty.** Ages five to NCEA, in bands:
 | NZ Years 7 and 8 | maths, science, English |
 | NZ Years 9 and 10 | maths, science, English, history and geography, NZ histories |
 | NCEA | maths Levels 1 to 3, biology, chemistry, physics |
-| Across the years | te reo Māori for beginners, the arts, health and PE, places and names of Aotearoa |
+| Across the years | te reo Māori for beginners and its next steps, our Pacific neighbours, the arts, health and PE, places and names of Aotearoa (the te reo next steps and Pacific banks are drafts waiting for a fluent speaker's read) |
 | Other countries | the UK Key Stages 2 and 3, US elementary and middle school, Australian primary and secondary, Canadian elementary and secondary, Irish primary and secondary |
 | General interest | times tables, world flags, world capitals, astronomy, science basics, how computers work, being online, scientists and inventions, chess, NZ geography, the NZ road code, animals of Madagascar, general knowledge |
 
@@ -81,7 +81,8 @@ carefully fact-checked set of questions written to sit alongside what a child is
 already learning at school, not to replace any of it. And coverage is uneven,
 because it grew from what real children in one house were actually studying.
 Every New Zealand learning area now has at least one bank, but depth varies a
-lot: maths has one per year band and te reo Māori has a single beginners bank.
+lot: maths has one per year band and te reo Māori has two banks, the second a
+draft that a fluent speaker has not yet read.
 Languages other than te reo have nothing, and outside the five countries above
 there is nothing at all.
 
@@ -145,6 +146,13 @@ had not. Ideas, none of them built:
 - **Pay more for a harder round.** The ramp exists now, so the portal knows the
   difficulty of every question it served. Nothing prices it.
 
+A worked design for all four, with the signal each would use, how a child
+would game it and the cap that stops that, is in
+research/price-learning-2026-10.md and the PROPOSED decision "Paying for
+learning, not just recall" in DECISIONS.md. It turns the owner's position into
+two daily ceilings: about 15 minutes for recall, the full cap for rounds that
+show learning. Not built.
+
 **The risk to hold on to**: every one of those turns learning into an
 optimisation problem, and a clever child will optimise it. The design should
 prefer rules a child can understand and would not resent, over rules that are
@@ -191,9 +199,18 @@ child sees any of them. Its card says "live, but small" and shows how far off
 four rounds it is. Nothing else differs: same server-side grading, same ramp,
 same cooldown, same cap.
 
-There is no bulk import into the database side, so a whole bank written as JSON
-cannot be pasted into the dashboard. It goes in as a file through
-`bin/genkan-quiz install`, or it is typed in a question at a time.
+A whole bank written as JSON can also be imported on the same screen ("Or
+import a whole bank": choose the file, or paste it). It is checked by exactly
+the rules `tools/validate-quizzes.mjs` applies to a file bank (both use
+`dashboard/quiz-rules.mjs`), then by the database's limits, and anything too
+long is refused rather than cut, because a shortened answer can change what it
+teaches. It is saved as a database bank, under its own id or a free one if a
+file bank or a package already has that id, and it arrives as a **draft**, off
+the kids' list, until a parent has taken a round and switched it on. It keeps
+its subject and school years, so the Learning home files it by year as it does
+a file bank (packages too, and a parent sets them on a bank typed in on the
+page). A community package (a bank with an author and a licence) is refused
+here and installed at a terminal with `genkan-pack`, by design. `test/bank-import-test.sh` is the proof.
 
 **As a package**, from somebody outside the house. A package is the same JSON
 bank with a short manifest on top: who wrote it, what licence it carries, who it
@@ -256,19 +273,19 @@ ground. The road code bank exists because a teenager was learning to drive.
 | Practice rounds of the questions you missed | built, earn nothing on purpose |
 | A child's year from their record | built from the age or a "Year N" note; there is no year column |
 | Study notes and tutoring | not built; everything will stay in the house when it is |
-| The reading list open during a block | built, around 40 sites |
+| The reading list open during a block | built, about 50 sites |
 | Jobs and chores, parent-approved | built |
 | Per-child, per-bank enable and rate | built |
 | Cooldown, daily cap, perfect-round bonus, price of a pass | built, household default with a per-child override |
-| Writing and editing a bank in the dashboard | built, one question at a time |
+| Writing and editing a bank in the dashboard | built, a question at a time, with its subject and school years |
 | Per-bank pass rates and worst questions, for a parent | built |
 | Badges | built, personal milestones only |
 | The house board | built, **off by default**, and not a leaderboard |
 | Paying more for new material than for repetition | not built |
 | Paying more for what a child was reading about | not built |
 | Paying more for a harder round | not built, though the ramp now knows |
-| Bulk import of a JSON bank into the dashboard | not built |
-| An agent suggesting banks from a child's interests | `bin/genkan-quiz-suggest` prints the briefing; the model call and the schedule are your own agent's |
+| Bulk import of a JSON bank into the dashboard | built: the same rules as the file validator, a draft until a parent switches it on, and it keeps its subject and school years |
+| An agent suggesting banks from a child's interests | `bin/genkan-quiz-suggest` prints the briefing (never anything on the watch list); the model call and the schedule are your own agent's |
 
 ## Contributing
 

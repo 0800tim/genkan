@@ -66,16 +66,9 @@ const DNS = `
   mine AS (
     SELECT d.id, d.reserved_ip AS ip, d.mac FROM devices d WHERE d.child_id = $1
   ),
-  dns AS (
-    SELECT l.ts, l.domain, l.action,
-           COALESCE(m1.id, m2.id, m3.id) AS device_id,
-           COALESCE(
-             (SELECT 'learn' FROM always_allow aa WHERE aa.scope = 'learn'
-                AND (l.domain = aa.domain OR l.domain LIKE '%.' || aa.domain) LIMIT 1),
-             (SELECT cd.category FROM category_domains cd
-               WHERE l.domain = cd.domain OR l.domain LIKE '%.' || cd.domain
-               ORDER BY length(cd.domain) DESC LIMIT 1),
-             l.category) AS category
+  rows AS (
+    SELECT l.ts, l.domain, l.action, l.category AS logged,
+           COALESCE(m1.id, m2.id, m3.id) AS device_id
     FROM dns_log l
     LEFT JOIN mine m1 ON m1.id = l.device_id
     LEFT JOIN mine m2 ON m2.ip = l.client_ip
@@ -83,6 +76,23 @@ const DNS = `
     LEFT JOIN mine m3 ON m3.mac = dl.mac
     WHERE l.ts >= $2::date - 13
       AND (m1.id IS NOT NULL OR m2.id IS NOT NULL OR m3.id IS NOT NULL)
+  ),
+  -- The suffix match, once per distinct domain rather than once per lookup
+  -- (it was two LIKE scans per row, repeated in every query on the page;
+  -- profiled 2026-10-17). Same answer: the reading list first, then the
+  -- longest matching category domain, then what the log itself recorded.
+  kinds AS (
+    SELECT u.domain, COALESCE(
+             (SELECT 'learn' FROM always_allow aa WHERE aa.scope = 'learn'
+                AND (u.domain = aa.domain OR u.domain LIKE '%.' || aa.domain) LIMIT 1),
+             (SELECT cd.category FROM category_domains cd
+               WHERE u.domain = cd.domain OR u.domain LIKE '%.' || cd.domain
+               ORDER BY length(cd.domain) DESC LIMIT 1)) AS category
+    FROM (SELECT DISTINCT domain FROM rows) u
+  ),
+  dns AS (
+    SELECT r.ts, r.domain, r.action, r.device_id, COALESCE(k.category, r.logged) AS category
+    FROM rows r LEFT JOIN kinds k ON k.domain = r.domain
   )`;
 
 // ---------------------------------------------------------------------------
@@ -134,7 +144,15 @@ export async function kidInsights(q, child, { asOf = null } = {}) {
     safe(q, `SELECT quiz_daily_cap_min, mastery_bonus_min, default_minutes_per_pass
              FROM earn_settings_effective WHERE child_id=$1`, [cid],
       [{ quiz_daily_cap_min: 30, mastery_bonus_min: 5, default_minutes_per_pass: 10 }], notes, "earn settings"),
-    safe(q, `SELECT category, daily_min FROM category_budgets WHERE child_id=$1`, [cid], [], notes, "budgets"),
+    // Today's extra rides along because a grant ADDS to it (bin/genkan
+    // grantcat), so a suggestion that ignored it named a cap from before
+    // this morning's grant. Always the real today, never asOf: the button
+    // grants for today.
+    safe(q, `SELECT b.category, b.daily_min, COALESCE(x.minutes, 0) AS extra_min
+             FROM category_budgets b
+             LEFT JOIN category_extra x
+               ON x.child_id = b.child_id AND x.category = b.category AND x.day = CURRENT_DATE
+             WHERE b.child_id=$1`, [cid], [], notes, "budgets"),
     safe(q, `SELECT id, label, COALESCE(kind,'other') AS kind FROM devices WHERE child_id=$1 ORDER BY label`,
       [cid], [], notes, "devices"),
 
@@ -334,6 +352,7 @@ export async function kidInsights(q, child, { asOf = null } = {}) {
 
   const badgeList = badges.map(b => ({ id: b.badge_id, scope: b.scope, ts: b.ts, title: (b.meta && b.meta.bank_title) || null }));
   const budgetMap = Object.fromEntries(budgets.map(b => [b.category, num(b.daily_min)]));
+  const extraMap = Object.fromEntries(budgets.map(b => [b.category, num(b.extra_min)]));
   const earnRules = eff[0] || { quiz_daily_cap_min: 30, mastery_bonus_min: 5, default_minutes_per_pass: 10 };
 
   const base = {
@@ -341,7 +360,7 @@ export async function kidInsights(q, child, { asOf = null } = {}) {
     today, isToday: !!clock.is_today, hour: num(clock.hour), hm: clock.hm, days, week, prev, todayRow, hasMeter,
     devices: deviceList, late: { week: lateWeek, prev: latePrev, weekTotal: lateWeekTotal, prevTotal: latePrevTotal },
     bedtime, topByKind, hours, badges: badgeList, badgeTotal: num(badgeCount[0]?.n),
-    budgets: budgetMap, earnRules, notes,
+    budgets: budgetMap, extra: extraMap, earnRules, notes,
     summaries, ai: { enabled: !!settings[0]?.enabled, model: settings[0]?.model || "claude-haiku-4-5-20251001",
       hasCli: cliPresent(), stub: process.env.GENKAN_AI_STUB === "1" },
   };
@@ -500,14 +519,19 @@ function rewards(b) {
   }
   if (week.passed >= 5) {
     const cat = b.budgets.gaming ? "gaming" : b.budgets.video ? "video" : null;
-    if (cat) {
+    // What `genkan grant` will do: today's extra goes up by min, and the
+    // extra never passes a whole day (1440), which is what "unlimited" writes.
+    // Already a whole day means there is nothing left to grant.
+    const extra = cat ? (b.extra[cat] || 0) : 0;
+    if (cat && extra < 1440) {
       const min = 2 * perPass;
+      const now = b.budgets[cat] + extra, then = b.budgets[cat] + Math.min(extra + min, 1440);
       out.push({
         id: "cat", title: `${min} more minutes of ${cat} today`,
         why: `${week.passed} quiz rounds passed this week. The daily quiz cap (${b.earnRules.quiz_daily_cap_min} min) means the passes past it paid nothing.`,
         kind: "grant", category: cat, minutes: min,
         command: `genkan grant ${child.name} ${cat} ${min}`,
-        effect: `Raises today's ${cat} cap from ${fmt.min(b.budgets[cat])} to ${fmt.min(b.budgets[cat] + min)}, and clears the ${cat} block only if the meter set it for going over the cap. Tomorrow's cap is unchanged.`,
+        effect: `Raises today's ${cat} cap from ${fmt.min(now)} to ${fmt.min(then)}${extra ? ` (it already includes ${fmt.min(extra)} granted today)` : ""}, and clears the ${cat} block only if the meter set it for going over the cap. Tomorrow's cap is unchanged.`,
       });
     }
   }
@@ -830,7 +854,7 @@ export const KID_CSS = `
 .chg .t{flex:1;min-width:0}
 .chg .how{display:block;color:var(--ink-muted);font-size:11.5px;margin-top:1px}
 .rw{border:1px solid var(--line);border-radius:12px;padding:11px 13px;margin-top:9px;background:var(--surface-2)}
-.rw h4{margin:0 0 3px;font-size:14.5px;font-weight:600}
+.rw h3{margin:0 0 3px;font-size:14.5px;font-weight:600}
 .rw p{margin:0;font-size:13px;color:var(--ink-2)}
 .rw .eff{color:var(--ink-muted);font-size:12px;margin-top:5px}
 .rw .eff code{font-size:11px}
@@ -953,7 +977,7 @@ export function rewardsCard(ins) {
   const c = ins.child;
   const rules = `A bonus is priced in passes: ${ins.earnRules.default_minutes_per_pass} minutes a pass at this house's rate. The rules: learning up and habits down earns three passes; learning up alone earns two; five passes in a week earns more of a capped category; a bedtime kept all week earns a later one tonight; chores plus nothing risky earns an evening off them.`;
   const body = ins.rewards.length
-    ? ins.rewards.map(r => `<div class="rw"><h4>${esc(r.title)}</h4><p>${esc(r.why)}</p>
+    ? ins.rewards.map(r => `<div class="rw"><h3>${esc(r.title)}</h3><p>${esc(r.why)}</p>
         <p class="eff">${esc(r.effect)}<br><code>${esc(r.command)}</code></p>
         ${r.kind === "say" ? "" : `<div class="acts"><button class="btn primary" onclick="kiReward(this)"
           data-child="${c.id}" data-kind="${esc(r.kind)}" data-category="${esc(r.category || "")}" data-minutes="${r.minutes}"

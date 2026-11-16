@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# genkan:summary=Listen on the kids' wire every ten minutes for a second DHCP or DNS server.
+#
+# The segment guard in gateway/entrypoint.sh listens once, at start-up, and
+# refuses to bring the island up on a wire some other router is already
+# serving. Nothing listened after that. On 2026-09-18 a second Deco bridged the
+# kids' wire to the house network at about 03:20, two DHCP servers fought over
+# both networks, and nobody knew until the business network broke at 07:30.
+#
+# This is the same listen, on a timer: eight seconds, inside the gateway, with
+# the guard's own filter and our own replies left out (AdGuard is serving by
+# now, so without that it would trip on itself, exactly as genkan ap-check
+# does). Anything heard is an URGENT 'segment' alert, at most one an hour.
+#
+# It ALERTS, it does not take the island down. Start-up is the moment to fail
+# closed, because nothing is serving yet. At three in the morning, shutting off
+# the kids' network on the strength of eight seconds of packet capture would
+# be a worse outage than the one it guards against, and the parent is the
+# right person to pull the cable.
+set -uo pipefail
+GW="${GW_CONTAINER:-genkan-gw}"
+PG_CONTAINER="${PG_CONTAINER:-postgres}"
+DB_NAME="${GENKAN_DB:-kids_network}"
+DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
+# </dev/null: docker exec -i reads stdin to the end (see CLAUDE.md, traps).
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
+SECS="${SEGWATCH_SECS:-8}"
+[[ "$SECS" =~ ^[0-9]{1,2}$ ]] || { echo "genkan-segwatch: SEGWATCH_SECS must be a number of seconds" >&2; exit 1; }
+
+# A CHILD'S DEVICE ON THE HOUSE NETWORK. This box sits on the house network
+# too (UPLINK_IFACE), so it can see who is there. From 2026-09-30 to 10-03
+# a child's iPad and Chromebook sat in its house-side neighbour table under the
+# very addresses Genkan knows them by, unfiltered and unmetered, and nothing
+# looked. Checked first, because it matters most when the island is down.
+# A warning, not urgent: a parent may have put a device there on purpose.
+UPLINK="${UPLINK_IFACE:-$(ip route show default 2>/dev/null | awk '{print $5; exit}')}"
+if [ -n "$UPLINK" ]; then
+  macs=$(ip -j neigh show dev "$UPLINK" 2>/dev/null | python3 -c "
+import json,sys,re
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(0)
+out=set()
+for n in d:
+    st=n.get('state') or []
+    m=(n.get('lladdr') or '').lower()
+    if re.fullmatch(r'([0-9a-f]{2}:){5}[0-9a-f]{2}', m) and not set(st) & {'FAILED','INCOMPLETE'}:
+        out.add(\"'\"+m+\"'\")
+print(','.join(sorted(out)))" || true)
+  if [ -n "$macs" ]; then
+    while IFS='|' read -r did who what <&3; do
+      [[ "$did" =~ ^[0-9]{1,9}$ ]] || continue
+      r=$(psqll "INSERT INTO alerts(child_id, device_id, severity, category, detail)
+                 SELECT d.child_id, d.id, 'warn', 'house-lan',
+                        CASE WHEN d.label ILIKE c.name||'%' THEN d.label
+                             ELSE c.name||'''s '||coalesce(d.label,'device') END
+                        ||' is on the house network, where Genkan cannot filter, meter or put it to bed. If that was not on purpose, it has joined the house wifi, or the kids access point is plugged into the house network.'
+                   FROM devices d JOIN children c ON c.id=d.child_id
+                  WHERE d.id=$did
+                    AND NOT EXISTS (SELECT 1 FROM alerts a WHERE a.category='house-lan'
+                                      AND a.device_id=d.id AND a.ts > now() - interval '6 hours')
+                 RETURNING 1" 2>&1)
+      case $'\n'"$r"$'\n' in
+        *$'\n1\n'*) echo "genkan-segwatch: ALERT raised: $who's $what is on the house network";;
+        *ERROR*)    echo "genkan-segwatch: $who's $what is on the house network and the alert could NOT be recorded: $r" >&2;;
+      esac
+    done 3< <(psqll "SELECT d.id||'|'||c.name||'|'||CASE WHEN d.label ILIKE c.name||'%' THEN substr(d.label, length(c.name)+2) ELSE coalesce(d.label,'device') END
+                       FROM devices d JOIN children c ON c.id=d.child_id
+                      WHERE c.kind IN ('child','guest-child') AND c.active
+                        AND d.mac IS NOT NULL AND lower(d.mac::text) IN ($macs)")
+  fi
+fi
+
+gwip=$(docker exec "$GW" ip -4 -o addr show kids0 2>/dev/null | awk '{print $4}')
+if [ -z "$gwip" ]; then
+  # The island not being up is the gateway's own alert to raise (it does, as
+  # 'gateway'), and genkan-health's to report. Saying it here every ten
+  # minutes as well would only teach a parent to ignore it.
+  echo "genkan-segwatch: the island is not up, nothing to listen to"; exit 0
+fi
+# NO CABLE SIGNAL IS NOT A QUIET WIRE. From about 23:34 on 2026-09-30 the
+# card had no carrier for two days: the kids' access point had been plugged
+# into the house network, the children were on it with no filter, no budget
+# and no bedtime, and an eight-second listen on a dead card hears nothing,
+# which looks exactly like a healthy, quiet wire. Ask the card first.
+carrier=$(docker exec "$GW" cat /sys/class/net/kids0/carrier 2>/dev/null || true)
+if [ "$carrier" != 1 ]; then
+  r=$(psqll "INSERT INTO alerts(severity, category, detail)
+             SELECT 'urgent', 'gateway', 'The kids network card on the Genkan box has no cable signal. If the children still have internet, their access point is plugged into the house network instead, and nothing is filtered, metered or put to bed. Move its cable back to the USB adapter on the Genkan box, then run: genkan ap-check'
+              WHERE NOT EXISTS (SELECT 1 FROM alerts WHERE category='gateway'
+                                   AND detail LIKE 'The kids network card%no cable signal%'
+                                   AND ts > now() - interval '6 hours')
+             RETURNING 1" 2>&1)
+  case $'\n'"$r"$'\n' in
+    *$'\n1\n'*) echo "genkan-segwatch: ALERT raised: kids0 has no cable signal";;
+    *ERROR*)    echo "genkan-segwatch: kids0 has no cable signal and the alert could NOT be recorded: $r" >&2; exit 1;;
+    *)          echo "genkan-segwatch: kids0 still has no cable signal; alerted within six hours already";;
+  esac
+  exit 0
+fi
+
+net=$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$gwip" 2>/dev/null) || net=""
+gwip="${gwip%%/*}"
+[ -n "$net" ] || { echo "genkan-segwatch: cannot work out the island network from $gwip" >&2; exit 1; }
+# Our own DHCP replies are left out by address AND card. An address is only a
+# claim: a child's laptop can send as the gateway's address in one line, and
+# leaving out everything "from" that address would let a DHCP server on that
+# laptop answer the other children unheard. The card's hardware address is
+# what our own replies really carry (security review 2026-10-17).
+gwmac=$(docker exec "$GW" cat /sys/class/net/kids0/address 2>/dev/null | tr 'A-F' 'a-f')
+[[ "$gwmac" =~ ^([0-9a-f]{2}:){5}[0-9a-f]{2}$ ]] || { echo "genkan-segwatch: cannot read the kids card's hardware address ('$gwmac')" >&2; exit 1; }
+
+rc=0
+out=$(docker exec "$GW" timeout "$SECS" tcpdump -Z root -ni kids0 -c 1 -q \
+        "(udp src port 67 and not (src host $gwip and ether src $gwmac)) or (ip and not net $net and not net 224.0.0.0/4 and not host 255.255.255.255 and udp src port 53)" 2>&1) || rc=$?
+case "$rc" in
+  124) echo "genkan-segwatch: quiet wire (listened ${SECS}s)"; exit 0;;
+  0)   heard=$(printf '%s\n' "$out" | grep -v '^tcpdump:\|listening on\|packet' | head -1 | tr -d "'\\\\" | cut -c1-160)
+       detail="Something else is serving DHCP or DNS on the kids wire: $heard. Nearly always an access point with its own DHCP left on, or one bridged to the house network. Unplug it, then run: genkan ap-check"
+       r=$(psqll "INSERT INTO alerts(severity, category, detail)
+                  SELECT 'urgent', 'segment', '$detail'
+                   WHERE NOT EXISTS (SELECT 1 FROM alerts
+                                      WHERE category='segment' AND ts > now() - interval '1 hour')
+                  RETURNING 1" 2>&1)
+       case $'\n'"$r"$'\n' in
+         *$'\n1\n'*) echo "genkan-segwatch: ALERT raised: $heard";;
+         *ERROR*)    echo "genkan-segwatch: heard a second server ($heard) and could NOT record the alert: $r" >&2; exit 1;;
+         *)          echo "genkan-segwatch: still hearing a second server ($heard); alerted within the hour already";;
+       esac
+       exit 0;;
+  *)   # Cannot listen is not the same as a quiet wire, and must not look like one.
+       echo "genkan-segwatch: could not listen on kids0 (rc=$rc): $(printf '%s\n' "$out" | head -1)" >&2; exit 1;;
+esac

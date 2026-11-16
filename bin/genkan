@@ -17,15 +17,18 @@
 #                                  default and is what Genkan has always done.
 #   genkan slow-status             who is in the slow lane, and the settings
 #   genkan bonus <kid> <min> [why] grant extra general time (turns net back on)
-#   genkan grant <kid> <cat> <min>  grant time to ONE category (clears its block)
+#   genkan grant <kid> <cat> <min>  extra minutes for ONE category, TODAY only
+#   genkan budget <kid> <cat> <min|none>  the standing daily limit for a category
+#   genkan unlimited <kid>         no limits for the rest of today (bedtime stays)
 #   genkan earn <kid> <task|min>   credit an earned task's minutes
 #   genkan penalty <kid> <min>     dock time
 #   genkan spend <kid> <min>       consume time (meter); auto-blocks at 0
 #   genkan reopen <kid>            lift an OUT-OF-TIME block and nothing else.
 #                                  Never lifts a bedtime or a block you set.
 #   genkan time <kid>              remaining time today
-#   genkan dinner | resume         pause / restore ALL kids, plus the shared
-#                                  family devices ticked for dinner
+#   genkan dinner [min] | resume   pause ALL kids, plus the shared family
+#                                  devices ticked for dinner (60 min, at most
+#                                  240). It lifts itself; resume ends it early.
 #   genkan schedule <set|show|extend|holiday|clear>  scheduled bedtimes: the
 #                                  times go off and come back on their own.
 #                                  See docs/CLI.md and bin/genkan-schedule.
@@ -36,6 +39,13 @@
 #   genkan shared <mac|ip> [label] [tier]  file a device as a shared family
 #                                  device: the household's, not one child's
 #   genkan sweep <mac|ip> dinner|house on|off|default   the two tick boxes
+#   genkan pin set <kid> <pin>     give a child a portal sign-in PIN (4-8 digits)
+#                                  so they can see their own record from any
+#                                  device. A PIN never lets them EARN from a
+#                                  device that is not theirs: docs/KIDS-PORTAL.md
+#   genkan pin clear <kid>         take the PIN back; own device only again
+#   genkan pin unlock              clear failed PIN attempts after a lock-out
+#   genkan pin status              who has a PIN, and recent failed attempts
 #   genkan name <mac|ip> <name>    rename a device, changing nothing else
 #   genkan reserve [--dry-run|--list]  pin known devices to fixed addresses
 #   genkan forget <mac|ip> [--force]   remove a device row we no longer need
@@ -97,7 +107,7 @@ set -euo pipefail
 PG_CONTAINER="${PG_CONTAINER:-postgres}"
 DB_NAME="${GENKAN_DB:-kids_network}"
 DB_ROLE="${GENKAN_DB_ROLE:-kids_agent}"
-psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1"; }
+psqll(){ docker exec -i "$PG_CONTAINER" psql -U "$DB_ROLE" -d "$DB_NAME" -tAc "$1" </dev/null; }
 TABLE="inet kids"; SET="kids_block"; ALLOWSET="kids_allow"
 # The firewall lives INSIDE the gateway container's network namespace, so
 # every nft call execs in there. Override GW_CONTAINER (or NFT_DIRECT=1 for
@@ -139,6 +149,11 @@ ck_addr(){ [[ "$1" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || \
            { echo "genkan: '$1' is not a MAC or an IPv4 address" >&2; exit 1; }; }
 ck_ip(){ [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "genkan: '$1' is not an IPv4 address" >&2; exit 1; }; }
 ck_bool(){ case "$1" in true|false) ;; *) echo "genkan: bad boolean '$1'" >&2; exit 1;; esac; }
+# A list, indented, or one sentence when there is nothing in it. The verbs
+# below used to end in `| sed 's/^/  /' || echo "  (none)"`, and sed succeeds
+# on empty input, so "(none)", "(clean)" and "(nothing waiting)" were never
+# printed: an empty answer printed nothing at all.
+listed(){ local out; out=$(cat); if [ -n "$out" ]; then printf '%s\n' "$out" | sed 's/^/  /'; else echo "  $1"; fi; }
 tid(){ ck_name "$1"; psqll "SELECT id FROM children WHERE lower(name)=lower('$1')"; }
 # A person, by name or by database id. The dashboard has the id in hand and a
 # household can end up holding a person whose name ck_name will not pass (a
@@ -276,7 +291,17 @@ sweepdev(){ local sweep="$1" b="$2"
           WHERE w.category='shared' AND w.is_active AND w.in_dinner
          ON CONFLICT (device_id,category)
          DO UPDATE SET blocked=$b, since=now(), set_by='$sweep'" >/dev/null; }
-internet(){ local kid="$1" act="$2" b ip err=0 n=0; [ "$act" = off ] && b=true || b=false
+# WHO turned this off matters as much as THAT it went off.
+#
+# $3 is the audit source and it defaults to 'agent', which reads as "a person
+# or an agent typed this". The meter passes 'meter' when it cuts a child at
+# zero minutes, because until 2026-09-10 that cut wrote a block_events row
+# identical to a parent's `genkan off <child>`: same action, same source, same
+# actor. The state row said set_by='out-of-time' and the audit row said a
+# person did it, so the log could not answer the one question a parent asks,
+# which is "why did his internet stop". It was asked twice and could not be
+# answered from the log either time.
+internet(){ local kid="$1" act="$2" src="${3:-agent}" b ip err=0 n=0; [ "$act" = off ] && b=true || b=false
   ck_scope "$kid"
   setcat "$kid" internet "$b"
   sweepdev "$kid" "$b"
@@ -291,7 +316,7 @@ internet(){ local kid="$1" act="$2" b ip err=0 n=0; [ "$act" = off ] && b=true |
   else
     echo "note: firewall not loaded (island not deployed yet); state recorded in DB only" >&2
   fi
-  audit child "$kid" "$act"; }
+  audit child "$kid" "$act" "$src"; }
 
 # --- The whole-house cut ---------------------------------------------------
 # One button, and the answer to "what if nobody is home to press the other
@@ -369,7 +394,10 @@ ap_check(){
   no(){   printf '  FAIL  %s\n' "$1"; fails=$((fails+1)); }
   note(){ printf '        %s\n' "$1"; }
 
-  gwip=$(docker exec "$GW" ip -4 -o addr show kids0 2>/dev/null | awk '{print $4}')
+  # `|| true`: under pipefail a gateway that is not running fails this
+  # pipeline, set -e ends the script on the spot, and the explanation below
+  # was never printed. ap-check just exited 1, silently.
+  gwip=$(docker exec "$GW" ip -4 -o addr show kids0 2>/dev/null | awk '{print $4}' || true)
   if [ -z "$gwip" ]; then
     echo "genkan: the island is not up, so there is nothing to check yet."
     echo "        Start there: docker logs genkan-gw"
@@ -465,8 +493,13 @@ allow_sync(){
   # A resolver blip must never silently empty the safety net: better a stale
   # allowlist than a kid who cannot reach 1737.
   [ "$resolved" -gt 0 ] || { echo "genkan: resolved 0 addresses, keeping the existing safety net" >&2; return 1; }
-  nftx flush set $TABLE $ALLOWSET
-  nftx add element $TABLE $ALLOWSET "{ $ips }"
+  # ONE command line, which nft applies as one transaction: all of it or none.
+  # It used to be a flush and then an add, two separate calls, and when the add
+  # failed (the gateway restarting between the two, say) the flush had already
+  # happened and the safety net stayed EMPTY: no help line for a child who was
+  # cut off. Checked against real nft on 2026-10-17; test/verbs-test.sh.
+  nftx "flush set $TABLE $ALLOWSET; add element $TABLE $ALLOWSET { $ips }" \
+    || { echo "genkan: the firewall refused the new addresses, so the safety net keeps the ones it had" >&2; return 1; }
   echo "genkan: safety net = $resolved addresses"
   [ -z "$failed" ] || echo "genkan: did not resolve:$failed (keeping the rest)" >&2
 }
@@ -703,13 +736,18 @@ addtime(){ ck_id "$1"; ck_signed "$2"; ck_name "$3"; ck_text "$4"
 # was blocked for hitting the old budget, unblock it. gaming/video only.
 grantcat(){ local cid="$1" cat="$2" min="$3"
   ck_id "$cid"; ck_int "$min"
-  case "$cat" in gaming|video) ;; *) echo "genkan: category must be gaming or video" >&2; exit 1;; esac
-  psqll "INSERT INTO category_budgets(child_id,category,daily_min) VALUES($cid,'$cat',$min)
-         ON CONFLICT (child_id,category) DO UPDATE SET daily_min=category_budgets.daily_min+$min" >/dev/null
+  case "$cat" in gaming|video|social) ;; *) echo "genkan: category must be gaming, video or social" >&2; exit 1;; esac
+  # FOR TODAY. This raised category_budgets.daily_min, so "thirty more minutes
+  # of Roblox" became thirty more every day, and every "just today" needed a
+  # timer set by hand to put it back. It is now a row against today's date in
+  # category_extra; tomorrow has no row. `genkan budget` changes the standing
+  # amount. Capped at a whole day, which is what "unlimited" writes.
+  psqll "INSERT INTO category_extra(child_id,day,category,minutes) VALUES($cid,CURRENT_DATE,'$cat',LEAST($min,1440))
+         ON CONFLICT (child_id,day,category) DO UPDATE SET minutes=LEAST(category_extra.minutes+$min,1440)" >/dev/null
   # clear an over-budget block for this category only (never a parent block)
   psqll "UPDATE category_state SET blocked=false, since=now(), set_by='granted'
          WHERE child_id=$cid AND category='$cat' AND blocked AND set_by='over-budget'" >/dev/null
-  psqll "INSERT INTO time_events(child_id,minutes,kind,reason,by) VALUES($cid,$min,'grant','cat:$cat','agent')" >/dev/null
+  psqll "INSERT INTO time_events(child_id,minutes,kind,reason,by) VALUES($cid,$min,'grant','cat:$cat today','agent')" >/dev/null
   adguard_sync; }
 
 # Earning time back reopens the internet, but ONLY the block that running out of
@@ -752,7 +790,31 @@ case "${1:-}" in
   # eleven at night credits the minutes without cancelling bedtime.
   reopen) cid=$(tid "${2:?kid}"); [ -n "$cid" ] || { echo "unknown kid '$2'"; exit 1; }
           reopen "$cid" "$2"; echo "genkan: $2 back on if they were out of time";;
-  grant)  cid=$(tid "${2:?kid}"); ck_id "$cid"; ck_name "${3:?category}"; ck_int "${4:?min}"; grantcat "$cid" "$3" "$4"; echo "genkan: +$4 min $3 for $2 ($3 unblocked if it was capped)";;
+  grant)  cid=$(tid "${2:?kid}"); ck_id "$cid"; ck_name "${3:?category}"; ck_int "${4:?min}"; grantcat "$cid" "$3" "$4"; echo "genkan: +$4 min $3 for $2, today only ($3 unblocked if it was capped)";;
+  # The standing daily budget for one category. 'none' removes the limit.
+  budget) cid=$(tid "${2:?kid}"); ck_id "$cid"; cat="${3:?category}"; val="${4:?minutes or none}"
+          case "$cat" in gaming|video|social) ;; *) echo "genkan: category must be gaming, video or social"; exit 1;; esac
+          if [ "$val" = none ]; then psqll "DELETE FROM category_budgets WHERE child_id=$cid AND category='$cat'" >/dev/null
+               echo "genkan: $2 has no daily $cat limit"
+          else ck_int "$val"; [ "$val" -le 1440 ] || { echo "genkan: at most 1440 minutes"; exit 1; }
+               psqll "INSERT INTO category_budgets(child_id,category,daily_min) VALUES($cid,'$cat',$val)
+                      ON CONFLICT (child_id,category) DO UPDATE SET daily_min=$val" >/dev/null
+               echo "genkan: $2 now has $val minutes of $cat a day"; fi;;
+  # The rest of today without limits: general minutes and every category
+  # budget. Not the night: a bedtime still comes, and tomorrow starts normal
+  # with nothing to undo.
+  unlimited) cid=$(tid "${2:?kid}"); ck_id "$cid"; ensure_day "$cid"
+          psqll "UPDATE time_ledger SET budget_min=999 WHERE child_id=$cid AND day=CURRENT_DATE" >/dev/null
+          for c in $(psqll "SELECT category FROM category_budgets WHERE child_id=$cid AND category IN ('gaming','video','social')"); do
+            psqll "INSERT INTO category_extra(child_id,day,category,minutes) VALUES($cid,CURRENT_DATE,'$c',1440)
+                   ON CONFLICT (child_id,day,category) DO UPDATE SET minutes=1440" >/dev/null
+            psqll "UPDATE category_state SET blocked=false, since=now(), set_by='granted'
+                   WHERE child_id=$cid AND category='$c' AND blocked AND set_by='over-budget'" >/dev/null
+          done
+          psqll "INSERT INTO time_events(child_id,minutes,kind,reason,by) VALUES($cid,0,'grant','unlimited today','agent')" >/dev/null
+          reopen "$cid" "$2" >/dev/null || true
+          adguard_sync
+          echo "genkan: $2 has no limits for the rest of today. Bedtime still applies; tomorrow is normal.";;
   earn)   cid=$(tid "${2:?kid}"); ck_text "${3:?task}"; mins=$(psqll "SELECT minutes FROM tasks WHERE name ILIKE '%${3}%' LIMIT 1"); mins=${mins:-$3}; ck_int "$mins"; addtime "$cid" "$mins" earn "task:${3}"; [ "$(remaining "$cid")" -gt 0 ] && reopen "$cid" "$2"; echo "genkan: $2 earned +$mins min (now $(remaining "$cid") left)";;
   penalty) cid=$(tid "${2:?kid}"); ck_int "${3:?min}"; ck_text "${4:-}"; addtime "$cid" "-${3}" penalty "${4:-}"; echo "genkan: -$3 min from $2 (now $(remaining "$cid") left)";;
   spend)  cid=$(tid "${2:?kid}"); ck_id "$cid"; ck_int "${3:?min}"; ensure_day "$cid"; psqll "UPDATE time_ledger SET used_min=used_min+${3} WHERE child_id=$cid AND day=CURRENT_DATE" >/dev/null
@@ -775,7 +837,18 @@ case "${1:-}" in
               audit child "$2" slow out-of-time
               echo "genkan: $2 is OUT OF TIME and is now in the SLOW LANE (the portal explains why)"
             else
-              internet "$2" off >/dev/null; psqll "UPDATE category_state SET set_by='out-of-time' WHERE child_id=$cid AND category='internet'" >/dev/null; echo "genkan: $2 OUT OF TIME (captive portal explains)"
+              # 'meter' as the source, so the audit row says what the state row
+              # has always said. A parent reading block_events can now tell a
+              # budget running out from somebody turning the internet off.
+              # Already off for another reason (a bedtime, a parent's off):
+              # leave it. internet() writes set_by='agent' over whatever is
+              # there, and the relabel below then made a bedtime or a parent's
+              # block into an out-of-time one, which earning may lift.
+              if [ "$(psqll "SELECT blocked FROM category_state WHERE child_id=$cid AND category='internet'")" = t ]; then
+                echo "genkan: $2 OUT OF TIME, and already off ($(psqll "SELECT set_by FROM category_state WHERE child_id=$cid AND category='internet'")), which stays as it is"
+              else
+                internet "$2" off meter >/dev/null; psqll "UPDATE category_state SET set_by='out-of-time' WHERE child_id=$cid AND category='internet'" >/dev/null; echo "genkan: $2 OUT OF TIME (captive portal explains)"
+              fi
             fi
           else echo "genkan: $2 spent $3 ($(remaining "$cid") left)"; fi;;
   # --- the slow lane -------------------------------------------------------
@@ -816,8 +889,7 @@ case "${1:-}" in
                   ||CASE WHEN on_timeout='slow' THEN 'drops a child into it' ELSE 'cuts the internet' END
            FROM slow_settings"
     psqll "SELECT c.name||': '||string_agg(s.category,', ' ORDER BY s.category)||' (set by '||coalesce(max(s.set_by),'?')||')'
-           FROM slow_lane_children s JOIN children c ON c.id=s.child_id GROUP BY c.name" | sed 's/^/  /' \
-      || echo "  (nobody is in the slow lane)";;
+           FROM slow_lane_children s JOIN children c ON c.id=s.child_id GROUP BY c.name" | listed "(nobody is in the slow lane)";;
   # No name given means "how is everybody doing", which is what a parent
   # actually wants from a bare `genkan time`. It used to die with a raw
   # bash parameter error, which reached the dashboard verbatim.
@@ -828,21 +900,54 @@ case "${1:-}" in
             exit 0
           fi
           cid=$(tid "$2"); ck_id "$cid"; ensure_day "$cid"
+          # 999 is the "no limit" mark: the teen tier stores it, and so does
+          # `genkan unlimited` for one day. Say which, rather than calling a
+          # ten year old's unlimited Saturday their teen tier.
           psqll "SELECT CASE
-              WHEN budget_min >= 999 THEN name||': no daily limit (teen tier)'
-              ELSE name||': '||remaining_min||' min left today (budget '||budget_min||' + bonus '||bonus_min||' - used '||used_min||')'
-            END FROM time_remaining WHERE child_id=$cid";;
+              WHEN r.budget_min >= 999 AND c.policy_tier = 'teen' THEN r.name||': no daily limit (teen tier)'
+              WHEN r.budget_min >= 999 THEN r.name||': no limit today'
+              ELSE r.name||': '||r.remaining_min||' min left today (budget '||r.budget_min||' + bonus '||r.bonus_min||' - used '||r.used_min||')'
+            END FROM time_remaining r JOIN children c ON c.id=r.child_id WHERE r.child_id=$cid"
+          # Each category with a limit, today: used, limit, and any extra.
+          psqll "SELECT '  '||b.category||': '||COALESCE(u.used_min,0)||' of '||b.today_min||' min used'
+                        ||CASE WHEN b.extra_min > 0 THEN ' ('||b.daily_min||' + '||b.extra_min||' extra today)' ELSE '' END
+                   FROM category_budget_today b
+                   LEFT JOIN category_usage u ON u.child_id=b.child_id AND u.category=b.category AND u.day=CURRENT_DATE
+                  WHERE b.child_id=$cid ORDER BY b.category" 2>/dev/null || true;;
   # Scope 'dinner' is 'all' plus the shared family devices ticked for it, so
   # the television goes off with the kids and the speaker playing music does
   # not. Which is which is the parent's tick box, on the Devices page.
-  dinner) internet dinner off; echo "DINNER: everyone but the adults, plus the shared devices ticked for dinner";;
-  resume) internet dinner on;  echo "resumed: all on";;
+  # The dinner pause is one timestamp, like the whole-house cut (see house()
+  # above and schema-shared.sql 4b). It used to write a parent's block onto
+  # every child and `resume` a parent's "on", so it never ended by itself and
+  # could relabel a bedtime or end one in the middle of the night.
+  dinner) min="${2:-60}"; ck_int "$min"; [ "$min" -ge 1 ] 2>/dev/null || min=60
+          [ "$min" -le 240 ] || min=240     # a meal, not an evening
+          psqll "UPDATE dinner_state SET off_until=now()+make_interval(mins=>$min), off_since=now(), set_by='agent'" >/dev/null
+          if have_nft; then
+            for ip in $(ips_for dinner); do nftx add element $TABLE $SET "{ $ip }" 2>/dev/null || true; done
+          else echo "note: firewall not loaded; state recorded in DB only" >&2; fi
+          audit household dinner "${min}min"
+          echo "DINNER: everyone but the adults, plus the shared devices ticked for dinner. $(psqll "SELECT devices_caught FROM dinner_status") device(s)."
+          echo "It lifts itself in $min minute(s). 'genkan resume' ends it now.";;
+  resume) psqll "UPDATE dinner_state SET off_until=NULL, off_since=NULL, set_by='agent'" >/dev/null
+          # Only the addresses nothing else still says should be blocked, so
+          # ending dinner cannot hand back a bedtime, a parent's off or time
+          # that has run out.
+          if have_nft; then
+            for ip in $(psqll "SELECT ip FROM ips_in_scope('dinner') EXCEPT SELECT ip FROM blocked_device_ips"); do
+              nftx delete element $TABLE $SET "{ $ip }" 2>/dev/null || true; done
+          fi
+          audit household dinner on
+          echo "resumed: all on. Anyone blocked for another reason (a bedtime, out of time, a parent) stays blocked.";;
   house)  shift || true; house "${1:-status}" "${2:-60}";;
   # File a device as the household's rather than one child's. It stops being
   # anybody's, so it can never eat a child's minutes, and it gets a filter
   # level of its own, because an unfiltered family television is worse than a
   # wrongly billed one. 'standard' unless the parent says otherwise.
-  shared) key="${2:?mac-or-ip}"; ck_addr "$key"; ck_text "${3:-}"; tier="${4:-standard}"; ck_name "$tier"
+  # The label is optional here (see lblset below), so it is gated only when one
+  # is given: ck_label rightly refuses an empty name, ck_text wrongly allowed it.
+  shared) key="${2:?mac-or-ip}"; ck_addr "$key"; [ -z "${3:-}" ] || ck_label "$3"; tier="${4:-standard}"; ck_name "$tier"
     [ -n "$(psqll "SELECT 1 FROM policies WHERE tier='$tier'")" ] || { echo "genkan: no filter level called '$tier'"; exit 1; }
     if case "$key" in *:*) true;; *) false;; esac; then col="mac::text='$key'"; else col="host(reserved_ip)='$key'"; fi
     lblset=""; [ -n "${3:-}" ] && lblset=", label='$3'"
@@ -904,13 +1009,13 @@ case "${1:-}" in
   schedule) shift; exec "$(dirname "$0")/genkan-schedule" "$@";;
   allow-status) if have_nft; then nftx list set $TABLE $ALLOWSET | sed -n 's/.*elements = //p'; else echo "(firewall not loaded)"; fi;;
   ap-check) ap_check;;
-  status) psqll "SELECT c.name||': '||string_agg(cs.category||CASE WHEN cs.blocked THEN '' ELSE ' (slow)' END,
+  status) { psqll "SELECT c.name||': '||string_agg(cs.category||CASE WHEN cs.blocked THEN '' ELSE ' (slow)' END,
                         ', ' ORDER BY cs.category)
                  FROM category_state cs JOIN children c ON c.id=cs.child_id
                  WHERE cs.blocked OR cs.speed='slow' GROUP BY c.name" 2>/dev/null \
           || psqll "SELECT c.name||': '||string_agg(cs.category,', ' ORDER BY cs.category)
                     FROM category_state cs JOIN children c ON c.id=cs.child_id
-                    WHERE cs.blocked GROUP BY c.name" | sed 's/^/  /' || echo "  (clean)";;
+                    WHERE cs.blocked GROUP BY c.name"; } | listed "(clean)";;
   leases) psqll "SELECT host(ip)||'  '||coalesce(hostname,'?') FROM dhcp_leases WHERE active ORDER BY ip";;
   devices) psqll "
     SELECT coalesce(label,hostname,'(unlabelled)')||'  ['||CASE WHEN category='shared' THEN 'SHARED'
@@ -928,7 +1033,7 @@ case "${1:-}" in
   unassigned) psqll "
     SELECT coalesce(hostname,'(no name)')||'  '||coalesce(ip,'-')||'  '||mac
     FROM device_roster WHERE unassigned AND category='personal'
-      AND device_kind NOT IN ('ap','infra','gateway') ORDER BY last_seen DESC NULLS LAST" | sed 's/^/  /' || echo "  (none)";;
+      AND device_kind NOT IN ('ap','infra','gateway') ORDER BY last_seen DESC NULLS LAST" | listed "(none)";;
   # The address, the label and the optional reservation all land in SQL, so all
   # three are gated: a MAC or an IPv4 for the address, an IPv4 for the
   # reservation, plain text for the label a parent typed.
@@ -957,11 +1062,87 @@ case "${1:-}" in
     fi
     mac=$(psqll "SELECT mac::text FROM devices WHERE ${col}::text='$key'")
     psqll "DELETE FROM devices WHERE ${col}::text='$key'" >/dev/null
+    # Remember the MAC, or this does not stick. AdGuard holds the dynamic lease
+    # for hours after the row goes, genkan-devicescan builds devices FROM that
+    # lease list, and the row was back on the next tick. The tombstone is
+    # lifted the moment the device answers on the wire again.
+    [ -n "$mac" ] && psqll "INSERT INTO forgotten_devices(mac) VALUES('$mac')
+                            ON CONFLICT (mac) DO UPDATE SET forgotten_at=now()" >/dev/null
     # A forgotten device must not keep an address reserved for it.
     d="$(dirname "$0")/genkan-adguard-leases"
     [ -x "$d" ] && [ -n "$mac" ] && "$d" --drop "$mac" 2>/dev/null || true
     audit device "$key" forgotten
     echo "genkan: forgot $key ($nm). It will come back as a new device if it ever returns.";;
+  # ---- the kids' portal PIN ------------------------------------------------
+  # A child signs in to the portal with a PIN and sees their own record from
+  # any device (docs/KIDS-PORTAL.md). Setting one is a parent's act, so it
+  # lives here and is audited, rather than on a page a child can reach.
+  #
+  # The PIN never touches the database as a number. It is salted and hashed
+  # here, in the same shape as the claim PIN (salt:sha256(salt:pin)), because
+  # the adversary is a clever child with access to the house.
+  pin)
+    case "${2:-status}" in
+      set)
+        cid=$(tid "${3:?kid}"); [ -n "$cid" ] || { echo "genkan: unknown kid '$3'" >&2; exit 1; }
+        ck_id "$cid"
+        p="${4:?pin}"
+        # Digits only, four to eight. Not a password: it is typed by a child on
+        # a tablet keypad, and a rule they cannot follow is a rule a parent
+        # works around by writing it on the fridge.
+        [[ "$p" =~ ^[0-9]{4,8}$ ]] || { echo "genkan: a PIN is 4 to 8 digits" >&2; exit 1; }
+        # Refuse the PINs every child picks first. Rate limiting in the portal
+        # makes guessing slow; refusing 1234 makes the first guess wrong.
+        case "$p" in 1234|12345|123456|1234567|12345678|0000|1111|2222|3333|4444|5555|6666|7777|8888|9999)
+          echo "genkan: that PIN is one of the first anyone guesses. Pick another." >&2; exit 1;; esac
+        salt=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+        want=$(printf '%s:%s' "$salt" "$p" | sha256sum | cut -d' ' -f1)
+        psqll "UPDATE children SET portal_pin='$salt:$want' WHERE id=$cid" >/dev/null
+        # Any sign-in held under the old PIN dies with it, which is the point
+        # of changing one. The portal signs cookies with the session secret, so
+        # rolling the secret is what actually ends every session everywhere.
+        psqll "UPDATE portal_settings SET session_secret=md5(random()::text||clock_timestamp()::text)||md5(random()::text)" >/dev/null 2>&1 || true
+        audit child "$3" "portal PIN set" agent
+        echo "genkan: $3 can now sign in at http://genkan.home/ with that PIN."
+        echo "  Everyone signed in anywhere has been signed out.";;
+      clear)
+        cid=$(tid "${3:?kid}"); [ -n "$cid" ] || { echo "genkan: unknown kid '$3'" >&2; exit 1; }
+        ck_id "$cid"
+        psqll "UPDATE children SET portal_pin=NULL WHERE id=$cid" >/dev/null
+        audit child "$3" "portal PIN cleared" agent
+        echo "genkan: $3 has no portal PIN. They can still use the portal from their own device.";;
+      unlock)
+        # A child who guessed wrong too many times is locked out for a while.
+        # A parent standing next to them should not have to wait it out.
+        # Count with the delete, not by piping RETURNING into wc: psqll's output
+        # carries a trailing blank line, so wc reported one more attempt cleared
+        # than there had ever been.
+        n=$(psqll "WITH d AS (DELETE FROM portal_pin_attempts WHERE ts > now() - interval '1 day' RETURNING 1)
+                   SELECT count(*) FROM d")
+        echo "genkan: cleared $n recent failed PIN attempt(s). Anyone locked out can try again now.";;
+      earn)
+        # Whether a PIN session alone may earn, from any device. Off by
+        # default, and docs/KIDS-PORTAL.md section 5 says why: siblings learn
+        # each other's PINs, and a PIN that can earn can farm a brother's
+        # minutes. A household that wants a shared tablet to earn turns it on.
+        case "${3:-}" in
+          on|off) v=$([ "$3" = on ] && echo true || echo false)
+            psqll "UPDATE portal_settings SET pin_may_earn=$v" >/dev/null
+            audit household pin-may-earn "$3" agent
+            [ "$3" = on ] && echo "genkan: a PIN session can now earn from any device. Siblings who know each other's PINs can earn as each other." \
+                          || echo "genkan: earning needs the child's own device again (the default).";;
+          *) echo "usage: genkan pin earn on|off" >&2; exit 1;;
+        esac;;
+      status|"")
+        echo "Portal sign-in (docs/KIDS-PORTAL.md)"
+        psqll "SELECT '  '||name||': '||CASE WHEN portal_pin IS NULL THEN 'no PIN, own device only' ELSE 'PIN set' END
+                 FROM children WHERE kind IN ('child','guest-child') AND active ORDER BY name"
+        f=$(psqll "SELECT count(*) FROM portal_pin_attempts WHERE ts > now() - interval '1 hour'")
+        [ "${f:-0}" = 0 ] || echo "  $f failed attempt(s) in the last hour. 'genkan pin unlock' clears them."
+        e=$(psqll "SELECT pin_may_earn FROM portal_settings" 2>/dev/null)
+        echo "  Earning from a PIN session alone: ${e:-f} (f = the device must be the child's own)";;
+      *) echo "usage: genkan pin set <kid> <pin> | clear <kid> | unlock | earn on|off | status" >&2; exit 1;;
+    esac;;
   name)
     # Rename any device, and change nothing else about it. Every other verb
     # that can set a label also sets something structural (assign sets an
@@ -988,13 +1169,17 @@ case "${1:-}" in
     # that uses it. A bad reservation used to get as far as the person lookup,
     # so whether it was refused depended on whether the person existed, and a
     # gate whose answer depends on the data is not a gate.
-    ck_addr "$key"; ck_name "${3:?person}"; ck_text "${4:?label}"; [ -z "$rip" ] || ck_ip "$rip"
+    ck_addr "$key"; ck_name "${3:?person}"; ck_label "${4:?label}"; [ -z "$rip" ] || ck_ip "$rip"
     pid=$(psqll "SELECT id FROM children WHERE lower(name)=lower('$3')"); [ -n "$pid" ] || { echo "unknown person '$3' (add: genkan person add)"; exit 1; }
     ck_id "$pid"
     if case "$key" in *:*) true;; *) false;; esac; then col="mac::text='$key'"; else col="host(reserved_ip)='$key' OR id IN (SELECT device_id FROM dhcp_leases WHERE host(ip)='$key' AND device_id IS NOT NULL)"; fi
     if [ -n "$rip" ]; then ripset=", reserved_ip='$rip'"; else ripset=""; fi
     n=$(psqll "WITH u AS (UPDATE devices SET child_id=$pid, label='$4'$ripset WHERE $col RETURNING 1) SELECT count(*) FROM u")
-    audit device "$4" assigned agent
+    # Keyed on the address, not the label, for the reason `name` gives below:
+    # audit's own gate is ck_text, which refuses the brackets a name may carry.
+    # Auditing the label would assign the device and THEN exit, skipping the
+    # tier sync two lines down and leaving the job half done.
+    audit device "$key" assigned agent
     # AdGuard applies the age tier by client IP, so it has to follow the
     # assignment immediately or the tier lands on the wrong device.
     d="$(dirname "$0")/genkan-adguard-clients"; [ -x "$d" ] && "$d" >/dev/null 2>&1 || true
@@ -1010,7 +1195,10 @@ case "${1:-}" in
     # appears on the wire would hand access to exactly the static-IP dodge
     # kids_known exists to stop.
     key="${2:?mac}"; ck_addr "$key"; ip4="${3:-}"; lbl="${4:-access point}"
-    if [ -n "$ip4" ]; then ck_addr "$ip4"; ck_text "$lbl"; fi
+    # The label is gated unconditionally, not inside the address branch: it
+    # reaches the UPDATE below whether or not an address was given, so gating
+    # it only when one was left an apostrophe a way into the statement.
+    ck_label "$lbl"; [ -z "$ip4" ] || ck_addr "$ip4"
     n=$(psqll "UPDATE devices SET kind='ap', category='infra', child_id=NULL,
                  label=COALESCE(NULLIF('$lbl','access point'), label),
                  reserved_ip=COALESCE(NULLIF('$ip4','')::inet, reserved_ip),
@@ -1023,7 +1211,7 @@ case "${1:-}" in
       psqll "INSERT INTO devices(mac, label, kind, category, reserved_ip, is_active, first_seen, last_seen, notes)
              VALUES('$key','$lbl','ap','infra','$ip4',true,now(),now(),'infrastructure, do not assign or block')
              ON CONFLICT (mac) DO UPDATE SET kind='ap', category='infra', reserved_ip=EXCLUDED.reserved_ip" >/dev/null
-      audit device "$lbl" "added as infrastructure"
+      audit device "$key" "added as infrastructure"
       echo "genkan: added $key as infrastructure at $ip4 ($lbl)."
       echo "  That address is now allowed on the island, which is what an access point needs."
     else
@@ -1082,7 +1270,7 @@ case "${1:-}" in
       echo "genkan: $(psqll "SELECT name FROM children WHERE id=$cid") is back. Assign their device again: genkan assign <mac> <name> '<label>'";;
     list) psqll "
       SELECT role_label||'  '||name||'  '||devices_online||' device(s) online'
-      FROM household_roster WHERE is_guest AND active ORDER BY role, name" | sed 's/^/  /' || echo "  (no guests)";;
+      FROM household_roster WHERE is_guest AND active ORDER BY role, name" | listed "(no guests)";;
     *) echo "usage: genkan guest leave|back <name> | genkan guest list"; exit 1;; esac;;
   recent) ck_name "${2:?kid}"; ck_int "${3:-25}"; psqll "
     SELECT to_char(l.ts,'HH24:MI')||'  '||l.action||'  '||l.domain
@@ -1116,8 +1304,7 @@ case "${1:-}" in
       LEFT JOIN LATERAL (SELECT ts FROM device_claims x
                           WHERE x.child_id=d.child_id AND x.outcome='claimed'
                           ORDER BY ts DESC LIMIT 1) dc ON true
-      WHERE d.claim_pending ORDER BY dc.ts" | sed 's/^/  /' \
-      || echo "  (nothing waiting)";;
+      WHERE d.claim_pending ORDER BY dc.ts" | listed "(nothing waiting)";;
   # Say yes to a claim. The device leaves the restricted lane and gets its
   # owner's real filtering level and clock.
   confirm) ck_name "${2:?device-or-address}"
@@ -1135,8 +1322,7 @@ case "${1:-}" in
   unclaimed) psqll "
       SELECT coalesce(label, hostname, '(no name)')||'  '||ip
              ||'  last seen '||to_char(last_seen,'DD Mon HH24:MI')
-      FROM unclaimed_devices ORDER BY last_seen DESC" | sed 's/^/  /' \
-      || echo "  (every personal device belongs to somebody)";;
+      FROM unclaimed_devices ORDER BY last_seen DESC" | listed "(every personal device belongs to somebody)";;
   topsites) ck_int "${2:-15}"; psqll "
     SELECT c.name||': '||l.domain||' ('||count(*)||')'
     FROM dns_log l JOIN devices d ON d.id=l.device_id JOIN children c ON c.id=d.child_id

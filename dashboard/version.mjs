@@ -26,6 +26,18 @@ const CACHE_FILE = process.env.GENKAN_HEALTH_FILE || "/var/lib/genkan/health.jso
 // rare enough that opening ten pages does not run ten health checks.
 const MAX_AGE_MS = 5 * 60 * 1000;
 const DEMO = process.env.GENKAN_DEMO === "1";
+// bin/genkan-watch writes this every five minutes. The watch is what turns a
+// broken box into an alert on a phone, so it is the one thing that cannot
+// alert about itself stopping: the footer says so instead. A box that has
+// never run the watch has no file, and the footer says nothing about it.
+const WATCH_FILE = process.env.GENKAN_WATCH_FILE || "/var/lib/genkan/watch.json";
+const WATCH_STALE_MS = 20 * 60 * 1000;
+function watchStoppedAt() {
+  try {
+    const t = statSync(WATCH_FILE).mtimeMs;
+    return Date.now() - t > WATCH_STALE_MS ? t : null;
+  } catch { return null; }
+}
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -94,6 +106,12 @@ export function versionFooter() {
     else if (d.healthy) { dot = "warn"; words = `working, ${warn.length} thing${warn.length === 1 ? "" : "s"} worth a look`; title = warn.map(x => x.headline).join(" | "); }
     else { dot = "bad"; words = bad.length === 1 ? bad[0].headline : `${bad.length} things are broken`; title = bad.map(x => x.headline).join(" | "); }
     words += `, checked ${ago(c.at)}`;
+  }
+  const watchStopped = DEMO ? null : watchStoppedAt();
+  if (watchStopped) {
+    if (dot === "ok" || dot === "unknown") dot = "warn";
+    words += `. Genkan's watch last ran ${ago(watchStopped)}, so a problem would not reach your phone`;
+    title = (title ? title + " | " : "") + "Restart it with: sudo systemctl start kids-watch.timer";
   }
   const detail = dot === "bad"
     ? `<div class="vfix">Run <code>genkan-health</code> in a terminal for what to do. If this started after an update: <code>sudo genkan-rollback to previous</code>.</div>` : "";

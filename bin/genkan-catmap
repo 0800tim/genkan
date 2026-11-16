@@ -108,7 +108,10 @@ for _ in range(pages):
     older=d.get("oldest") or (data[-1].get("time") if data else None)
     if not older: break
 
-w=csv.writer(sys.stdout,delimiter="\t")
+# "\n", not csv's default "\r\n": COPY takes either, but the count of dropped
+# addresses below greps for a line ENDING in "!", and "!\r" never did, so the
+# journal said "dropped 0" on every run and counted them as tagged.
+w=csv.writer(sys.stdout,delimiter="\t",lineterminator="\n")
 for ip,cats in cats_for.items():
     if len(cats)==1 and ip not in shared:
         w.writerow([ip,next(iter(cats))])     # unambiguous: meter it

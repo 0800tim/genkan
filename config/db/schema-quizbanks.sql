@@ -103,15 +103,62 @@ CREATE INDEX IF NOT EXISTS quiz_bank_questions_bank_idx ON quiz_bank_questions (
 -- reused id would silently merge two different questions' results.
 ALTER TABLE quiz_banks ADD COLUMN IF NOT EXISTS next_qid int NOT NULL DEFAULT 1;
 
+-- Where a database bank sits in the school years, as a file bank says it in
+-- its JSON (FORMAT.md): a subject and a year band, and the sentence saying how
+-- the band was chosen. Until 2026-10-20 a database bank had none, so a bank
+-- imported from JSON (earn.mjs, bankImportApi) or installed as a package lost
+-- them and sat under "any year" on the Learning home. All four are optional;
+-- the years go together or not at all. The subject list is the one in
+-- dashboard/quiz-rules.mjs and dashboard/portal-learn.mjs: change all three.
+ALTER TABLE quiz_banks ADD COLUMN IF NOT EXISTS subject   text;
+ALTER TABLE quiz_banks ADD COLUMN IF NOT EXISTS year_from int;
+ALTER TABLE quiz_banks ADD COLUMN IF NOT EXISTS year_to   int;
+ALTER TABLE quiz_banks ADD COLUMN IF NOT EXISTS year_note text;
+DO $$ BEGIN
+  -- The first version of this check let half a band through: with year_to
+  -- NULL its second half is NULL, not false, and a CHECK passes on NULL. So
+  -- install_quiz_package could store a package's year_from alone. A database
+  -- that has that version gets this one in its place (found 2026-10-20 by
+  -- schema-test). NOT VALID checks every write from now on and leaves rows
+  -- already there alone, so a reload never fails on, or changes, a household's
+  -- banks; it is validated straight away when no row is half a band.
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quiz_banks_years_ck'
+               AND pg_get_constraintdef(oid) NOT LIKE '%year_to IS NOT NULL%') THEN
+    ALTER TABLE quiz_banks DROP CONSTRAINT quiz_banks_years_ck;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quiz_banks_years_ck') THEN
+    ALTER TABLE quiz_banks ADD CONSTRAINT quiz_banks_years_ck CHECK (
+      (year_from IS NULL AND year_to IS NULL)
+      OR (year_from IS NOT NULL AND year_to IS NOT NULL
+          AND year_from BETWEEN 1 AND 13 AND year_to BETWEEN year_from AND 13)) NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM quiz_banks WHERE (year_from IS NULL) <> (year_to IS NULL)) THEN
+    ALTER TABLE quiz_banks VALIDATE CONSTRAINT quiz_banks_years_ck;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quiz_banks_subject_ck') THEN
+    ALTER TABLE quiz_banks ADD CONSTRAINT quiz_banks_subject_ck CHECK (subject IS NULL OR subject IN (
+      'english', 'maths', 'science', 'social-sciences', 'technology', 'arts',
+      'health-pe', 'languages', 'general', 'other-countries'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'quiz_banks_year_note_ck') THEN
+    ALTER TABLE quiz_banks ADD CONSTRAINT quiz_banks_year_note_ck CHECK (year_note IS NULL OR length(year_note) <= 600);
+  END IF;
+END $$;
+
 -- What the portal reads: one row per bank with its questions counted, so it
 -- can decide in one query whether a bank is big enough to serve.
 -- Dropped and recreated rather than replaced, because CREATE OR REPLACE VIEW
 -- refuses to change a column list and adding a column to quiz_banks changes
--- one. Nothing depends on this view but the queries that run against it.
+-- one. One view depends on it, schema-packages.sql's quiz_package_summary, so
+-- that goes first; schema-packages.sql is the next file config/db/load.sh
+-- loads, and it recreates it. (Until 2026-10-17 this said nothing depended on
+-- it, and loading the schema a second time failed here.)
+DROP VIEW IF EXISTS quiz_package_summary;
 DROP VIEW IF EXISTS quiz_bank_summary;
 CREATE VIEW quiz_bank_summary AS
 SELECT b.id, b.title, b.emoji, b.suggested_age_min, b.minutes_per_pass, b.pass_mark,
        b.questions_per_round, b.source_note, b.active, b.created_by, b.created_ts, b.updated_ts,
+       b.subject, b.year_from, b.year_to, b.year_note,
        count(qq.question_id)::int AS questions,
        count(qq.difficulty)::int AS labelled,
        max(qq.updated_ts) AS last_question_ts

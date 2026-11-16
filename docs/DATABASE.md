@@ -17,8 +17,11 @@ in [setup/README.md](setup/README.md).
       "CREATE ROLE kids_app LOGIN PASSWORD 'pick-something-long'"
     docker exec -i postgres psql -U postgres -c "CREATE DATABASE kids_network"
 
-The role must exist **before** the schema files run, because several of them end
-with `GRANT ... TO kids_app` and will fail otherwise.
+Create the role first, with its password, because several schema files end
+with `GRANT ... TO kids_app`. If it does not exist, `config/db/load.sh` creates
+one so the grants apply, but a bare `CREATE ROLE` cannot log in, so the portal
+and dashboard cannot connect until you run
+`ALTER ROLE kids_app LOGIN PASSWORD '...'`.
 
 The second role, `kids_agent`, is created for you: `config/db/grants.sql` makes
 it and is the last thing `config/db/load.sh` runs. See [Roles](#roles).
@@ -36,6 +39,21 @@ never meets it. `demo/reseed.sh` reloads nightly, so it drops the schema first.
 The order matters too: later files reference and redefine things earlier ones
 create.
 
+**Do not load a single file by hand.** Each one is individually idempotent,
+which makes `psql < schema-devices.sql` look like a safe way to apply an edit.
+It is not, because three files redefine `device_roster` and only the last one
+is complete: `schema-people.sql` (6) creates it, `schema-devices.sql` (7) adds
+category and vendor, and `schema-shared.sql` (23) is the authoritative version
+carrying `present_at`, `active_at`, `device_tier`, `filter_tier` and the sweep
+flags that the dashboard reads. Load file 7 on its own and the view goes
+backwards to file 7's shape, every dashboard page answers 500 with `column
+device_tier does not exist`, and nothing warns you. That took out the live box
+and both public demos on 2026-09-04, from an edit that was itself correct.
+
+Use `config/db/load.sh`, which is the executable copy of the order and wins any
+argument. If you genuinely must apply one file, apply `schema-shared.sql` after
+it and then load a dashboard page before walking away.
+
 | # | File | What it adds |
 |---|---|---|
 | 1 | `schema.sql` | children, policies, devices, schedules, dhcp_leases, dns_log, alerts, block_events, always_allow. Since 2026-09-02 `dns_log` also carries `reason` (AdGuard's own word for what it did: `FilteredBlackList`, `FilteredBlockedService`, `FilteredSafeSearch`, `RewriteRule`, `NotFilteredWhiteList`, `NotFilteredNotFound`) and `filter_list` (the name of the blocklist that matched, as AdGuard names it, or `service:<name>` for a blocked service, or `Genkan rules`), both nullable and both added with `ADD COLUMN IF NOT EXISTS`, plus indexes on `(domain, ts)` and `(action, ts)` for the log page. Rows ingested before the columns existed have null in both, and the dashboard's Analytics page shows them as "reason not recorded" rather than guessing |
@@ -44,7 +62,7 @@ create.
 | 4 | `schema-safety.sql` | the `always_allow` scope split: `safety` versus `category`, and later the `learn` scope uses the same column |
 | 5 | `schema-earn.sql` | earn_claims, for parent-approved chores |
 | 6 | `schema-people.sql` | children.kind, device hostnames, the people and device_roster views |
-| 7 | `schema-devices.sql` | devices.category and vendor, and device_roster rebuilt to carry them |
+| 7 | `schema-devices.sql` | devices.category and vendor, device_roster rebuilt to carry them, and `forgotten_devices`: the tombstones that make `genkan forget` stick. AdGuard holds a device's DHCP lease for hours after the row is deleted, and `genkan-devicescan` builds the devices table from that lease list, so before this a forgotten device reappeared on the next tick. A tombstone is lifted the moment the device answers on the wire again |
 | 8 | `schema-flags.sql` | flag_domains: the Tor, darknet, self-harm and VPN alert patterns |
 | 9 | `schema-services.sql` | services, service_domains, service_ips, service_usage, and the seeded service list: 30 services over 103 domains, CDN names included |
 | 10 | `schema-voice.sql` | voice_events and the voice_recent view, for the optional voice module |
@@ -65,14 +83,14 @@ create.
 | 25 | `schema-learn-intl.sql` | the reading list, part two: the New Zealand, Australian, UK and US curriculum bodies, libraries, museums and science agencies. About forty `learn` domains between the two files |
 | 26 | `schema-schedule.sql` | scheduled bedtimes. Gives the long-unread `schedules` table the columns it was missing (`categories`, `updated_ts`, `set_by`) and its constraints, adds `schedule_overrides` (a holiday window), `schedule_extensions` (tonight only), `schedule_state` (the worker's memory of what it has asserted), the `schedule_windows(at)` time function and the `schedule_next` and `schedule_holding` views. Read by `bin/genkan-schedule`, the dashboard and the kid portal. **A fresh install has no rows, so it schedules nothing** |
 | 27 | `schema-slow.sql` | the slow lane. Adds `category_state.speed` (the third state between on and off), `slow_settings` (how slow, and whether running out of time cuts or slows), the `slow_lane_ips` view the gateway reconciles the four `slow_*` sets from, and `slow_lane_children`. `slow_lane_ips` returns **personal devices only**, which is the iron rule that stops a camera or a smart lock ever being throttled. **A fresh install throttles nobody and still cuts at zero** |
-| 28 to 30 | `schema-notify.sql`, `schema-release.sql`, `schema-retention.sql`, `schema-tor.sql` | notifications, the release log, retention, and the Tor relay table; see [NOTIFICATIONS.md](NOTIFICATIONS.md), [UPGRADING.md](UPGRADING.md) and [tor-and-safety.md](tor-and-safety.md). `schema-retention.sql` holds `retention` (one row per pruned table: `keep_days`, 1 to 3650, and the reason for the default) and the `storage_status` view (each rule's size on disk, the planner's row estimate and its oldest row), which the Settings page's Storage card and `genkan retention show` read. `bin/genkan-prune` enforces the rules nightly and is the only thing that deletes: `kids_agent` may update `keep_days` and nothing else |
-| 31 | `schema-settings.sql` | the Settings page. The AdGuard half of each filter level on `policies` (`adguard_parental`, `adguard_services`, `adguard_private`), `always_allow.added_by` and `added_ts`, the `always_allow_keep_safety` trigger that refuses to delete or narrow a safety row, and the ten Google search hosts. **Loading it changes nobody's filter**: the columns are filled with what the script used to hard-code |
-
-| 28 | `schema-notify.sql` | notifications to a parent's phone: `notify_routes`, `notify_wording`, `notify_sent`, `notify_log` and the `notify_pending` and `notify_route_state` views. See docs/NOTIFICATIONS.md |
-| 29 | `schema-release.sql` | `release_history` and the `release_current` and `release_log` views: what version the household is running and every version it has run. Written by `bin/genkan-upgrade` and `bin/genkan-rollback` |
-| 30 | `schema-retention.sql` | the `retention` table: how many days each table is kept, enforced nightly by `bin/genkan-prune`. See PRIVACY-CHARTER.md |
-| 31 | `schema-tor.sql` | `tor_nodes` and `tor_sync_state`: the public Tor relay list, so the firewall can be a projection of the database |
-| 32 | `schema-summaries.sql` | the child page's optional AI summary: `ai_summary_settings` (one row, **off by default**) and `kid_summaries`, one row per child per period per day holding the exact brief that was sent and the text that came back. Adds a `retention` row of 365 days. Nothing else on the child page depends on this file: every chart, finding and suggested reward is computed in the house by `dashboard/kid-insights.mjs` |
+| 28 | `schema-notify.sql` | notifications to a parent's phone: `notify_routes`, `notify_wording`, `notify_sent`, `notify_log` and the `notify_pending` and `notify_route_state` views. See [NOTIFICATIONS.md](NOTIFICATIONS.md) |
+| 29 | `schema-release.sql` | `release_history` and the `release_current` and `release_log` views: what version the household is running and every version it has run. Written by `bin/genkan-upgrade` and `bin/genkan-rollback`. See [UPGRADING.md](UPGRADING.md) |
+| 30 | `schema-retention.sql` | `retention` (one row per pruned table: `keep_days`, 1 to 3650, and the reason for the default) and the `storage_status` view (each rule's size on disk, the planner's row estimate and its oldest row), which the Settings page's Storage card and `genkan retention show` read. `bin/genkan-prune` enforces the rules nightly and is the only thing that deletes: `kids_agent` may update `keep_days` and nothing else. See PRIVACY-CHARTER.md |
+| 31 | `schema-tor.sql` | `tor_nodes` and `tor_sync_state`: the public Tor relay list, so the firewall can be a projection of the database. See [tor-and-safety.md](tor-and-safety.md) |
+| 32 | `schema-settings.sql` | the Settings page. The AdGuard half of each filter level on `policies` (`adguard_parental`, `adguard_services`, `adguard_private`), `always_allow.added_by` and `added_ts`, the `always_allow_keep_safety` trigger that refuses to delete or narrow a safety row, and the ten Google search hosts. **Loading it changes nobody's filter**: the columns are filled with what the script used to hard-code |
+| 33 | `schema-summaries.sql` | the child page's optional AI summary: `ai_summary_settings` (one row, **off by default**) and `kid_summaries`, one row per child per period per day holding the exact brief that was sent and the text that came back. Adds a `retention` row of 365 days. Nothing else on the child page depends on this file: every chart, finding and suggested reward is computed in the house by `dashboard/kid-insights.mjs` |
+| 34 | `schema-portal.sql` | a child's PIN sign-in on the portal: `children.portal_pin` (a salted digest, never the number), `portal_pin_attempts` (the wrong tries the lockout counts) and `portal_settings` (the secret that signs the sign-in cookie, made on first run). See [KIDS-PORTAL.md](KIDS-PORTAL.md) |
+| last | `grants.sql` | run on its own after all of the above, by `load.sh` and `deploy.sh`: creates `kids_agent` if it is missing and gives it, and `kids_app`, exactly what they need |
 
 These ordering constraints are load-bearing:
 
@@ -133,26 +151,26 @@ These ordering constraints are load-bearing:
   [HOUSEHOLD-ROLES.md](HOUSEHOLD-ROLES.md).
 - `schema-schedule.sql` must come **after** `schema.sql` (it alters the
   `schedules` table that file creates) and after `schema-categories.sql` (its
-  `schedule_holding` view reads `category_state`). It goes last because nothing
-  else reads it at load time. It also disables, exactly once, any `schedules`
+  `schedule_holding` view reads `category_state`). Nothing else reads it at
+  load time, so its place after those two is all that matters. It also disables, exactly once, any `schedules`
   row that predates its `categories` column: those rows were written when
   nothing read the table, so adopting them silently would switch a child's
   internet off on the first run after an upgrade. The `UPDATE` that does it can
   only match rows with a NULL `categories`, so re-running the file is a no-op.
 - `schema-slow.sql` must come **after** `schema-categories.sql`, whose
   `category_state` table it adds the `speed` column to, and after
-  `schema.sql`, whose `devices` table its `slow_lane_ips` view reads. It goes
-  last because nothing else reads it at load time. `gateway/entrypoint.sh`,
+  `schema.sql`, whose `devices` table its `slow_lane_ips` view reads. Nothing
+  else reads it at load time. `gateway/entrypoint.sh`,
   `bin/genkan-meter` and the dashboard all read it, and all three cope with it
   being absent: the gateway keeps the throttle sets exactly as they are, and
   the dashboard and portal simply never mention a slow lane.
 - `schema-learn.sql` and `schema-learn-intl.sql` must come **after**
   `schema-safety.sql`, because both insert `always_allow` rows carrying the
-  `scope` and `category` columns that file adds. They go last of all simply
-  because they are pure content and nothing reads them at load time. Their rows
+  `scope` and `category` columns that file adds. They are pure content and
+  nothing reads them at load time. Their rows
   reach the firewall through `genkan allow-sync` and the gateway's hourly
   refresh, not through the loader. See [READING-LIST.md](READING-LIST.md).
-- `schema-settings.sql` is **last in the list**, after `schema-tor.sql`. It
+- `schema-settings.sql` comes after `schema-tor.sql`. It
   adds the AdGuard half of each filter level to `policies` (`adguard_parental`,
   `adguard_services`, `adguard_private`; `safesearch` was already there), so
   it must follow `seed.sql` and `schema-roles.sql`, which insert those rows.
@@ -181,6 +199,15 @@ config/db/load.sh kids_network            # or: config/db/load.sh <db> <postgres
 runs. It creates the `kids_app` role if it is missing, loads each file in turn,
 prints one line per file and fails loudly on the first error. `test/schema-test.sh`
 proves it against an empty database.
+
+**It is safe to run again over a household's own database** (since
+2026-10-17), and that is how an existing box gets new tables after an update.
+Every file is idempotent over real data, and `seed.sql` adds its placeholder
+children and starter jobs only to EMPTY tables. Until then a second load
+added `child-11`, `child-14` and `child-16` to a real family, brought back any
+starter job a parent had deleted, and failed in `schema-people.sql` and
+`schema-quizbanks.sql`. `test/schema-test.sh` loads twice to keep it so.
+Back up first anyway (docs/OPERATIONS.md, "Backing up and restoring").
 
 `config/db/grants.sql` runs **last**, on its own, deliberately outside that
 array: it creates the `kids_agent` role and grants it rights on tables every
@@ -218,17 +245,10 @@ graded by the portal and credited immediately, chores are a claim a parent
 approves on the dashboard or with `genkan earn`. Both land in the same
 `time_events` audit trail.
 
-## One table nothing reads
-
-`schedules` (child, days, start and end minute, block or allow) is defined in
-`schema.sql` and read by nothing. Bedtimes are not automatic yet: today they
-are `genkan off` from a timer you write yourself, or a word to the agent. The
-table is left in place because the design is settled and the column shape is
-right; it is listed here so nobody assumes a row in it does something.
-
 ## Roles
 
-Two roles, two jobs, and neither is a superuser.
+Three roles, three jobs, and none is a superuser. (The third, `kids_portal`,
+is the kids' portal's own: below.)
 
 **`kids_app`** is the HTTP-facing role. The portal, the dashboard, the voice
 module and the gateway container connect as it, over TCP, with the password in
@@ -282,7 +302,8 @@ each is commented at the call site with the words SUPERUSER PATH and the
 reason. If you add another, do the same, and say why in a sentence. Grepping
 for that phrase is how you audit the list.
 
-1. `config/db/load.sh`: creates the roles and loads the schema. DDL, and the
+1. `config/db/load.sh`: loads the schema and then `grants.sql`. DDL, a
+   `kids_app` (unable to log in) if none exists yet, and (in `grants.sql`) the
    `CREATE ROLE` that makes `kids_agent` exist at all.
 2. `deploy.sh`: `ALTER DATABASE ... SET timezone` (owner-or-superuser work),
    and applying `config/db/grants.sql`. Its one operator-supplied value,
@@ -290,7 +311,7 @@ for that phrase is how you audit the list.
 3. `demo/reseed.sh`: drops and rebuilds the whole public schema nightly. It
    only ever talks to `genkan-demo-db`, a throwaway container on its own
    network with its own volume and a made-up family in it.
-4. `bin/genkan-upgrade` and `bin/genkan-rollback --with-db`: `pg_dump` before an
+4. `bin/genkan-upgrade` and `bin/genkan-rollback --with-database`: `pg_dump` before an
    upgrade, and restoring that dump afterwards. A backup has to read every
    table, and a restore recreates tables, views and grants. Fixed command
    lines, no operator-supplied values, and the rollback copies what it is about
@@ -306,6 +327,20 @@ If you add a `genkan` verb that touches a table not in `config/db/grants.sql`,
 add its grant there too, or the verb fails with `permission denied`. Grant the
 narrowest verb list that works, and say in the comment which script needs it.
 Then run `bash test/db-role-test.sh`.
+
+**`kids_portal`** is the kids' portal's own role (since 2026-10-17). The portal
+is the one service the children's devices reach, so its role reads the family,
+the clock and a child's own record, credits earned minutes
+(`time_ledger.bonus_min`, `time_events`), lifts an out-of-time block (four
+columns of `category_state`), records quiz rounds, badges, job and device
+claims and PIN tries, and binds a claimed device (`devices.child_id`,
+`claim_pending`). It cannot touch bedtimes, children, alert routes or wording,
+budgets, earning rules, jobs, the AI note setting or the DNS log
+(`test/db-role-test.sh`). It is created `NOLOGIN` by `grants.sql`; the portal
+uses it only once `KIDS_PORTAL_DB_URL_DOCKER` is set. Note the trap it found:
+a view runs with its owner's rights, but a SQL function inside a view runs with
+the caller's, so a role that reads `schedule_next` also needs SELECT on the
+tables `schedule_windows()` reads.
 
 ## The two connection strings
 

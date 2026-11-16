@@ -198,7 +198,11 @@ gated(){ local what="$1"; shift; local out rc
   out=$(GENKAN_DB="$DB" PG_CONTAINER="$PG" GW_CONTAINER=genkan-no-such-container \
         ADGUARD_PASS="" bash "$R/bin/kidnet" "$@" 2>&1); rc=$?
   case "$out" in
-    *"bad name"*|*"bad number"*|*"bad text"*|*"bad id"*|*"bad domain"*|*"bad filter level"*|*"bad services"*|*"is not a MAC"*|*"is not an IPv4"*|*"between 1 and 3650"*|*"no retention row"*|*usage:*)
+    # "a name uses letters" is ck_label, the gate on anything a parent types as
+    # a device name. It refuses the same apostrophe and backslash ck_text does,
+    # in different words, and a refusal this helper cannot recognise reads as a
+    # gate that is missing.
+    *"bad name"*|*"bad number"*|*"bad text"*|*"bad id"*|*"bad domain"*|*"bad filter level"*|*"bad services"*|*"a name uses letters"*|*"is not a MAC"*|*"is not an IPv4"*|*"between 1 and 3650"*|*"no retention row"*|*"a PIN is 4 to 8 digits"*|*"first anyone guesses"*|*usage:*)
       [ "$rc" != 0 ] && ok "$what" || bad "$what (refused but exited 0)";;
     *) bad "$what (NOT refused: ${out:0:80})";;
   esac; }
@@ -207,9 +211,32 @@ gated "recent refuses an injected LIMIT"          recent Zed "$PAYLOAD"
 gated "assign refuses an injected address"        assign "$PAYLOAD" Zed laptop
 gated "assign refuses an injected reservation"    assign aa:bb:cc:dd:ee:ff Zed laptop "$PAYLOAD"
 gated "assign refuses an injected label"          assign aa:bb:cc:dd:ee:ff Zed "$PAYLOAD"
+# The other three verbs that take a name a parent typed. All four moved from
+# ck_text to ck_label on 2026-09-04 so a name could hold brackets, and a gate
+# that has just been widened is exactly the one that needs proving.
+gated "shared refuses an injected label"          shared aa:bb:cc:dd:ee:ff "$PAYLOAD"
+gated "infra refuses an injected label"           infra aa:bb:cc:dd:ee:ff 192.168.60.9 "$PAYLOAD"
+gated "name refuses an injected label"            name aa:bb:cc:dd:ee:ff "$PAYLOAD"
 gated "infra refuses an injected address"         infra "$PAYLOAD"
 gated "person add refuses an injected name"       person add "$PAYLOAD" child
 gated "person add refuses an injected tier"       person add Zed child "$PAYLOAD"
+# The portal PIN. It reaches an UPDATE on children as a single-quoted value,
+# so its gate is the only thing between a parent's typo and a child rewriting
+# the row. It is also the one gate that refuses VALID input (1234) on grounds
+# that are not injection at all, which is worth a check of its own.
+#
+# child-11 IS THE POINT OF THIS LINE. These were written against "Zed", who
+# does not exist in seed.sql, so every one of them was refused by "unknown kid"
+# before the PIN was ever looked at: seven checks passing green while testing
+# nothing. The name has to resolve for the gate under test to be reached.
+KID=child-11
+gated "pin set refuses an injected PIN"           pin set "$KID" "$PAYLOAD"
+gated "pin set refuses a non-numeric PIN"         pin set "$KID" abcd
+gated "pin set refuses a 3 digit PIN"             pin set "$KID" 123
+gated "pin set refuses a 9 digit PIN"             pin set "$KID" 123456789
+gated "pin set refuses the PIN everyone guesses"  pin set "$KID" 1234
+gated "pin set refuses an injected kid"           pin set "$PAYLOAD" 4817
+gated "pin clear refuses an injected kid"         pin clear "$PAYLOAD"
 gated "bonus refuses injected minutes"            bonus Zed "$PAYLOAD"
 gated "bonus refuses an injected reason"          bonus Zed 5 "$PAYLOAD"
 gated "penalty refuses injected minutes"          penalty Zed "$PAYLOAD"
@@ -239,6 +266,118 @@ if docker exec -i "$PG" test -e /tmp/genkan-gate-test 2>/dev/null; then
   bad "one of the payloads reached the server and ran"
   docker exec -i "$PG" rm -f /tmp/genkan-gate-test
 else ok "no payload reached the server"; fi
+
+
+# ---- kids_portal: the portal's own role --------------------------------------
+# The portal is the one service the children's devices reach. Its role
+# (config/db/grants.sql) must be able to credit earned minutes and nothing a
+# parent decides. Each statement runs as kids_portal in a transaction that is
+# always rolled back, so nothing it does survives the check.
+echo
+echo "The dashboard's role, on a child's goal suggestions"
+as_app(){ docker exec -i "$PG" psql -U postgres -d "$DB" -tAc \
+            "BEGIN; SET LOCAL ROLE kids_app; $1; ROLLBACK;" 2>&1 </dev/null; }
+case "$(as_app "INSERT INTO goal_proposals(child_id,metric,direction,target_min) SELECT id,'video','at_most',60 FROM children LIMIT 1")" in
+  *"permission denied"*) ok "kids_app cannot put a suggestion in a child's name";;
+  *) bad "kids_app could insert a goal suggestion";; esac
+case "$(as_app "UPDATE goal_proposals SET status='declined', decided_by='dashboard', decided_ts=now() WHERE false")" in
+  *"permission denied"*) bad "kids_app cannot record a parent's answer";;
+  *) ok "kids_app can record a parent's answer";; esac
+case "$(as_app "UPDATE goal_proposals SET note='x' WHERE false")" in
+  *"permission denied"*) ok "kids_app cannot rewrite what the child said";;
+  *) bad "kids_app could rewrite a child's suggestion";; esac
+
+echo
+echo "The portal's role"
+as_portal(){ docker exec -i "$PG" psql -U postgres -d "$DB" -tAc \
+               "BEGIN; SET LOCAL ROLE kids_portal; $1; ROLLBACK;" 2>&1 </dev/null; }
+p_refused(){ case "$(as_portal "$2")" in *"permission denied"*) ok "$1";; *) bad "$1 (it was NOT refused)";; esac; }
+p_allowed(){ local o; o=$(as_portal "$2"); case "$o" in *"permission denied"*) bad "$1 ($o)";; *) ok "$1";; esac; }
+# Roles belong to the whole Postgres server, not to this throwaway database, so
+# on a box where a parent has given kids_portal its password (docs/OPERATIONS.md)
+# it can log in, rightly. What grants.sql must do is create it and never give
+# it a login itself; the reload below proves the second.
+case "$(docker exec -i "$PG" psql -U postgres -tAc "SELECT rolcanlogin FROM pg_roles WHERE rolname='kids_portal'" </dev/null)" in
+  f) ok "kids_portal exists and cannot log in until a household gives it a password";;
+  t) ok "kids_portal exists, and a parent on this box has given it a password";;
+  *) bad "kids_portal is missing";; esac
+docker exec -i "$PG" psql -U postgres -d "$DB" -q -v ON_ERROR_STOP=1 < "$R/config/db/grants.sql" >/dev/null 2>&1
+[ -z "$(grep -iE 'ALTER ROLE kids_(portal|bark)[^;]*\bLOGIN\b|CREATE ROLE kids_(portal|bark)[^;]*[^O]LOGIN' "$R/config/db/grants.sql")" ] \
+  && ok "and grants.sql never gives kids_portal or kids_bark a login itself" || bad "grants.sql gives a login to kids_portal or kids_bark"
+p_refused "it cannot change a bedtime"                 "UPDATE schedules SET enabled=false"
+p_refused "it cannot add a holiday override"           "INSERT INTO schedule_overrides(name,starts,ends) VALUES ('x',CURRENT_DATE,CURRENT_DATE)"
+p_refused "it cannot rename a child"                   "UPDATE children SET name='x'"
+p_refused "it cannot delete a child"                   "DELETE FROM children"
+p_refused "it cannot redirect alerts"                  "INSERT INTO notify_routes(name,kind,target) VALUES ('x','ntfy','x')"
+p_refused "it cannot change what alerts say"           "UPDATE notify_wording SET title='x'"
+p_refused "it cannot set a category budget"            "INSERT INTO category_budgets(child_id,category,daily_min) VALUES (1,'gaming',999)"
+p_refused "it cannot switch on the AI note"            "UPDATE ai_summary_settings SET enabled=true"
+p_refused "it cannot raise its own daily allowance"    "UPDATE time_ledger SET budget_min=999"
+p_refused "it cannot move a device to another tier"    "UPDATE devices SET policy_tier='teen'"
+p_refused "it cannot point a block at another category" "UPDATE category_state SET category='x'"
+p_refused "it cannot change the earning rules"         "UPDATE earn_settings SET quiz_daily_cap_min=600"
+p_refused "it cannot write a job"                      "INSERT INTO tasks(name,minutes) VALUES ('x',480)"
+p_refused "it cannot read the DNS log"                 "SELECT count(*) FROM dns_log"
+p_allowed "it can credit earned minutes"               "UPDATE time_ledger SET bonus_min=bonus_min+10 WHERE false"
+p_allowed "it can record what was earned"              "INSERT INTO time_events(child_id,minutes,kind,reason,by) SELECT id,10,'earn','quiz:x','portal' FROM children LIMIT 1"
+# Where a bank sits on the Learning home (its subject and school years, since
+# 2026-10-20) is read by the portal and set only by a parent.
+p_allowed "it can read a bank's subject and school years"  "SELECT subject, year_from, year_to, year_note FROM quiz_banks"
+p_refused "it cannot move a bank to another school year"   "UPDATE quiz_banks SET year_from=1, year_to=13"
+p_refused "it cannot change a bank's subject"              "UPDATE quiz_banks SET subject='general'"
+# A goal a child suggests (schema-goals.sql): the portal may ask, in the
+# asking columns only, and may never answer, edit, withdraw or set a goal.
+GP="INSERT INTO goal_proposals(child_id,metric,direction,target_min,note) SELECT id,'video','at_most',300,'x' FROM children LIMIT 1"
+p_allowed "it can suggest a goal for a child"                 "$GP"
+p_refused "it cannot suggest one that arrives already approved" "INSERT INTO goal_proposals(child_id,metric,direction,target_min,status,decided_ts) SELECT id,'video','at_most',300,'approved',now() FROM children LIMIT 1"
+p_refused "it cannot write who decided"                       "INSERT INTO goal_proposals(child_id,metric,direction,target_min,decided_by) SELECT id,'video','at_most',300,'dashboard' FROM children LIMIT 1"
+p_refused "it cannot approve a suggestion"                    "UPDATE goal_proposals SET status='approved'"
+p_refused "it cannot change what was suggested"               "UPDATE goal_proposals SET target_min=1"
+p_refused "it cannot withdraw a suggestion"                   "DELETE FROM goal_proposals"
+p_refused "it cannot set a goal itself"                       "INSERT INTO goals(child_id,metric,target_min) SELECT id,'video',300 FROM children LIMIT 1"
+# The cap is the database's, so it holds whoever inserts: three a child a day.
+o=$(as_portal "$(for m in video gaming social quiz; do printf "INSERT INTO goal_proposals(child_id,metric,direction,target_min) SELECT id,'%s','at_most',60 FROM children ORDER BY id LIMIT 1; " "$m"; done)")
+case "$o" in *goal_proposals_cap*) ok "a fourth suggestion in a day is refused by the database, not only the page";;
+  *) bad "four suggestions in a day went in: $o";; esac
+
+echo
+echo "The gateway's alerts"
+# The gateway connects as kids_app and raises its alerts with it. A fresh
+# install used to refuse the INSERT, so every gateway alert vanished.
+case "$(as_app "INSERT INTO alerts(severity,category,detail) VALUES('urgent','gateway','role test')")" in
+  *"permission denied"*) bad "kids_app (the gateway) cannot raise an alert";; *) ok "kids_app (the gateway) can raise an alert";; esac
+case "$(as_app "UPDATE alerts SET acknowledged=true WHERE category='gateway'")" in
+  *"permission denied"*) bad "kids_app (the gateway) cannot clear its own alerts";; *) ok "kids_app (the gateway) can clear its own alerts";; esac
+case "$(as_app "DELETE FROM alerts")" in
+  *"permission denied"*) ok "but kids_app cannot delete the alert history";; *) bad "kids_app could delete alerts";; esac
+case "$(as_app "UPDATE alerts SET detail='rewritten'")" in
+  *"permission denied"*) ok "nor rewrite what an alert says (only whether it was seen)";; *) bad "kids_app could rewrite an alert's detail";; esac
+
+echo
+echo "The bark listener's role"
+# kids_bark decodes sound a camera sends, so it holds the least: the camera
+# list and adding an alert.
+as_bark(){ docker exec -i "$PG" psql -U postgres -d "$DB" -tAc "BEGIN; SET LOCAL ROLE kids_bark; $1; ROLLBACK;" 2>&1 </dev/null; }
+case "$(as_bark "SELECT count(*) FROM hub_camera_ips" | grep -E '^[0-9]+$')" in
+  '') bad "kids_bark cannot read the camera list";; *) ok "kids_bark can read the camera list";; esac
+case "$(as_bark "INSERT INTO alerts(severity,category,detail) VALUES('warn','bark','role test')")" in
+  *"permission denied"*) bad "kids_bark cannot add a bark alert";; *) ok "kids_bark can add a bark alert";; esac
+for stmt in "SELECT count(*) FROM devices" "SELECT count(*) FROM children" "UPDATE alerts SET acknowledged=true" "SELECT count(*) FROM alerts" "DELETE FROM alerts"; do
+  case "$(as_bark "$stmt")" in *"permission denied"*) ok "kids_bark refused: $stmt";; *) bad "kids_bark allowed: $stmt";; esac
+done
+
+echo
+echo "The camera hub's list"
+# The gateway fills @hub_cams as kids_app; the portal has no business knowing
+# which cameras a hub may reach.
+# as_app prints BEGIN, SET and ROLLBACK around the answer: keep the number.
+hubread=$(as_app "SELECT count(*) FROM hub_camera_ips" | grep -E '^[0-9]+$' || echo "no count in: $(as_app "SELECT count(*) FROM hub_camera_ips" | tr '\n' ' ')")
+case "$hubread" in
+  *[!0-9]*|'') bad "kids_app (the gateway) cannot read hub_camera_ips: ${hubread:0:120}";; *) ok "kids_app (the gateway) can read hub_camera_ips";; esac
+case "$(as_portal "SELECT count(*) FROM hub_camera_ips")" in
+  *"permission denied"*) ok "kids_portal cannot read the hub's camera list";; *) bad "kids_portal could read hub_camera_ips";; esac
+case "$(as_app "UPDATE device_policy SET reachable_from_hub=true")" in
+  *"permission denied"*) ok "kids_app cannot name a camera for the hub (only a parent's tools can)";; *) bad "kids_app could set reachable_from_hub";; esac
 
 echo
 echo "passed $pass, failed $fail"
