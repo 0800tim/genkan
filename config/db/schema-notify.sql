@@ -207,6 +207,19 @@ INSERT INTO notify_wording(category, title, body_one, body_many, name_ok, detail
   'One of your cameras has heard a dog barking, on and off, for five minutes or more. The detail is on the dashboard at home.',
   'Your cameras have heard sustained barking {n} times. The detail is on the dashboard at home.',
   false, true, 3, 'dog'),
+ -- The listener's other two (Tim, 2026-11-17). Neither names a child or a
+ -- camera on a lock screen; the alert's own detail ("The Puppy cam has heard
+ -- a dog crying or yelping, at about 14:02") goes only on a route set to
+ -- carry detail. Priority 5 for an alarm: it is the one a parent wants to
+ -- hear at once, wherever the phone is.
+ ('alarm', 'Genkan: an alarm is going off',
+  'One of your cameras can hear an alarm or a siren. The detail is on the dashboard at home.',
+  'Your cameras have heard an alarm or a siren {n} times. The detail is on the dashboard at home.',
+  false, true, 5, 'rotating_light'),
+ ('dog-cry', 'Genkan: the dog sounds upset',
+  'One of your cameras has heard a dog crying or yelping. The detail is on the dashboard at home.',
+  'Your cameras have heard a dog crying or yelping {n} times. The detail is on the dashboard at home.',
+  false, true, 4, 'dog'),
  ('dns-ingest', 'Genkan: Genkan has stopped recording lookups',
   'Genkan cannot read the DNS query log, so nothing is being recorded or metered right now. The detail is on the dashboard at home.',
   'Genkan cannot read the DNS query log, so nothing is being recorded or metered right now. The detail is on the dashboard at home.',

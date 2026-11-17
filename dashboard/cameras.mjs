@@ -643,6 +643,16 @@ const BARK_FIELDS = {
   bark_repeat_min:   v => /^\d{1,3}$/.test(v) && +v <= 240,
   bark_bout_gap_min: v => /^\d{1,3}$/.test(v) && +v >= 1 && +v <= 240,
   bark_urgent:       v => /^(yes|no)$/.test(v),
+  alarm_alerts:      v => /^(yes|no)$/.test(v),
+  alarm_sensitivity: v => ["0.2", "0.3", "0.5"].includes(v),
+  alarm_seconds:     v => /^\d{1,2}$/.test(v) && +v >= 2 && +v <= 20,
+  alarm_repeat_min:  v => /^\d{1,3}$/.test(v) && +v <= 240,
+  alarm_urgent:      v => /^(yes|no)$/.test(v),
+  cry_alerts:        v => /^(yes|no)$/.test(v),
+  cry_sensitivity:   v => ["0.2", "0.3", "0.5"].includes(v),
+  cry_seconds:       v => /^\d{1,2}$/.test(v) && +v >= 2 && +v <= 15,
+  cry_repeat_min:    v => /^\d{1,3}$/.test(v) && +v <= 240,
+  cry_urgent:        v => /^(yes|no)$/.test(v),
   motion_alerts:     v => /^(yes|no)$/.test(v),
   motion_kinds:      v => /^(motion|people|pet|vehicle|tamper|intrusion|linecross)(,(motion|people|pet|vehicle|tamper|intrusion|linecross))*$/.test(v),
   motion_cooldown_min: v => /^\d{1,3}$/.test(v) && +v >= 1 && +v <= 240,
@@ -694,19 +704,21 @@ export async function cameraSettingsPage(q) {
   const rows = await q(`SELECT d.id, coalesce(d.label, d.hostname, 'camera '||d.id) AS name, coalesce(d.label, d.hostname, '') AS label, h.bark_alerts, h.bark_sensitivity,
                                h.bark_minutes, h.bark_per_minute, h.bark_repeat_min, h.bark_bout_gap_min, h.bark_urgent,
                                h.motion_alerts, h.motion_kinds, h.motion_cooldown_min, h.motion_urgent,
-                               h.record_motion, h.record_keep_days, h.record_cloud, h.record_cloud_days
+                               h.record_motion, h.record_keep_days, h.record_cloud, h.record_cloud_days,
+                               h.alarm_alerts, h.alarm_sensitivity, h.alarm_seconds, h.alarm_repeat_min, h.alarm_urgent,
+                               h.cry_alerts, h.cry_sensitivity, h.cry_seconds, h.cry_repeat_min, h.cry_urgent
                           FROM hub_camera_ips h JOIN devices d ON host(d.reserved_ip) = h.ip AND d.is_active ORDER BY 2`).catch(() => []);
   const head = `<div class="card flat"><h2 style="margin-bottom:2px">Camera settings</h2>
-    <p class="sub"><a href="/cameras">&larr; Back to the cameras</a>. How each camera alerts you. Bark alerts listen to the
-      camera's sound on this box (nothing is recorded or sent anywhere) and score each second for a dog barking.
+    <p class="sub"><a href="/cameras">&larr; Back to the cameras</a>. How each camera alerts you. Sound alerts (barking, an alarm,
+      a dog crying) listen to the camera's sound on this box (nothing is recorded or sent anywhere) and score each second.
       Motion alerts come from the camera's own detection, so nothing is analysed here either.</p></div>`;
   if (!rows.length) return head + `<div class="card"><p>No cameras are set up for the hub yet. docs/CAMERAS.md has the steps.</p></div>`;
   const num = (r, f, label, min, max, help) => `<label class="cs"><span>${label}</span>
       <input type="number" inputmode="numeric" min="${min}" max="${max}" name="${f}" value="${esc(r[f])}"><small>${help}</small></label>`;
   const yes = (r, f, label, help) => `<label class="cs cs-row"><input type="checkbox" name="${f}"${r[f] ? " checked" : ""}>
       <span>${label}<small>${help}</small></span></label>`;
-  const sens = r => { const v = Number(r.bark_sensitivity); const o = [["0.2", "More sensitive (hears more, more false alarms)"], ["0.3", "Normal"], ["0.5", "Less sensitive (only clear barking)"]];
-    return `<label class="cs"><span>Sensitivity</span><select name="bark_sensitivity">${o.map(([k, l]) =>
+  const sens = (r, f = "bark_sensitivity", clear = "only clear barking") => { const v = Number(r[f]); const o = [["0.2", "More sensitive (hears more, more false alarms)"], ["0.3", "Normal"], ["0.5", `Less sensitive (${clear})`]];
+    return `<label class="cs"><span>Sensitivity</span><select name="${f}">${o.map(([k, l]) =>
       `<option value="${k}"${Math.abs(v - Number(k)) < 0.01 ? " selected" : ""}>${l}</option>`).join("")}</select></label>`; };
   return head + `<style>.cs{display:block;margin:12px 0}.cs>span{display:block;font-weight:600;margin-bottom:4px}
     .cs small{display:block;color:var(--ink-muted);font-size:13px;font-weight:400;margin-top:3px}
@@ -725,6 +737,18 @@ export async function cameraSettingsPage(q) {
     ${num(r, "bark_repeat_min", "Remind me every (minutes) while it carries on", 0, 240, "0 for no reminders: one alert per bout.")}
     ${num(r, "bark_bout_gap_min", "Quiet minutes that end a bout", 1, 240, "After this long quiet, the next barking is a new bout and alerts again.")}
     ${yes(r, "bark_urgent", "Come through during quiet hours", "Off: held until morning, like other warnings. On: sent as urgent, at any hour.")}
+    <h3 style="margin-top:22px">Alarm alerts</h3>
+    ${yes(r, "alarm_alerts", "Alert me when an alarm is going off", "A house alarm, a car alarm, a smoke alarm or a siren. Any alarm counts: it cannot tell yours from the neighbour's.")}
+    ${sens(r, "alarm_sensitivity", "only a clear alarm")}
+    ${num(r, "alarm_seconds", "Alarm seconds in the last 20 before it alerts", 2, 20, "10 lets a car horn go by; a siren in the street that lasts long enough still counts. Lower is quicker.")}
+    ${num(r, "alarm_repeat_min", "Remind me every (minutes) while it sounds", 0, 240, "0 for one alert per alarm.")}
+    ${yes(r, "alarm_urgent", "Come through during quiet hours", "On by default: an alarm at 3am is the one you want at 3am.")}
+    <h3 style="margin-top:22px">Crying alerts</h3>
+    ${yes(r, "cry_alerts", "Alert me when the dog is crying or yelping", "A dog that sounds hurt or stuck rather than barking. Checked on one real puppy recording, so tune it to your dog.")}
+    ${sens(r, "cry_sensitivity", "only loud crying")}
+    ${num(r, "cry_seconds", "Crying seconds in the last 15 before it alerts", 2, 15, "6 by default. A puppy whining in its crate came to 5 at most; one screaming does not stop.")}
+    ${num(r, "cry_repeat_min", "Remind me every (minutes) while it carries on", 0, 240, "0 for one alert each time.")}
+    ${yes(r, "cry_urgent", "Come through during quiet hours", "On by default.")}
     <h3 style="margin-top:22px">Motion alerts</h3>
     ${motionLine(r)}
     ${yes(r, "motion_alerts", "Alert me when the camera sees movement", "The camera's own motion detection, as in the Tapo app.")}

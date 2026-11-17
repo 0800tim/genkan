@@ -4188,3 +4188,30 @@ was truthy, so sys.exit never ran), and was started only if a camera already
 had bark alerts on, so switching them on later started nothing; it now comes
 up with the hub whenever it has a database login, and idles. firewall-test
 86, container-test 37, barkwatch-test 20; each new check fails on the old code.
+
+### Alarm and crying alerts (2026-11-17)
+
+Tim asked for the house alarm, a car alarm, and the puppy screaming with a paw
+caught in slatted furniture. Both come from the bark listener's existing
+YAMNet scores, so no new model, container or connection to the camera.
+
+- **Seconds, not minutes.** Barking waits for minutes in a row because a dog
+  barking at the postman is not news. An alarm or a hurt puppy is, so these
+  count seconds: 10 of the last 20 for an alarm, 6 of the last 15 for crying.
+  Both are urgent by default, so they come through quiet hours.
+- **Any alarm counts.** Siren, alarm, car alarm, smoke and fire alarm, and the
+  emergency-vehicle sirens, because a house alarm's wail is often scored as
+  one. Tim was explicit that the neighbour's car alarm is fine to hear about.
+  On ESC-50, sirens scored on 163 of 200 seconds and car horns on 13 scattered
+  ones, which ten-in-twenty does not let through. Alarm clocks count too.
+- **Crying is a dog that is not barking.** YAMNet's own "Whimper (dog)" and
+  "Howl" stayed under 0.15 on a real puppy crying; "Dog" scored up to 0.74
+  with "Bark" and "Bow-wow" low, the opposite of barking. So a crying second
+  is Dog with Bark and Bow-wow under a third of it, or a clear whimper or
+  howl. The default was first set at 5 in 15; the measured crate whining
+  reached exactly 5 (seconds 22 to 36), so it is 6. Validated on one puppy
+  recording only, and docs/CAMERAS.md says so.
+- **The same names.** The listener keeps the name genkan-barkwatch and the
+  role kids_bark: renaming them would touch every box for no gain.
+  barkwatch-test 32 (12 new, including a siren through a stand-in camera and
+  the hub raising one urgent alarm and the barking dog raising neither).

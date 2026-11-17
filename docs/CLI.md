@@ -1373,9 +1373,13 @@ here can touch the safety net.
 
 `set` fields: `internet_out` (`none`, `vendor`, `full`), `inbound_from_wan`,
 `talk_to_iot`, `talk_to_personal`, `reachable_from_personal`,
-`reachable_from_hub`, `bark_alerts` (yes or no), and `vendor` (a row in
-`vendor_clouds`). `bark_alerts` asks the camera hub's bark listener to listen to
-that camera (docs/CAMERAS.md); it is picked up within five minutes.
+`reachable_from_hub`, `bark_alerts`, `alarm_alerts` and `cry_alerts` (yes or
+no), and `vendor` (a row in `vendor_clouds`). The three sound alerts ask the
+camera hub's sound listener to listen to that camera for sustained barking, an
+alarm or a siren, or a dog crying (docs/CAMERAS.md); each has its own tuning
+fields (`bark_*`, `alarm_sensitivity`, `alarm_seconds`, `alarm_repeat_min`,
+`alarm_urgent`, and the same with `cry_`), and a change is picked up within a
+minute.
 `reachable_from_hub` lets the camera hub on this host open RTSP (554) and
 ONVIF (2020) to that one camera; the gateway reads it within 15 seconds, so it
 needs no `apply`. See DECISIONS.md, "A camera hub on the host".

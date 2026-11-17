@@ -15,7 +15,9 @@ What is built today, and what is not:
 | Talking through the camera | **not built** (Tapo uses its own protocol for that) |
 | A snapshot, handed to your browser and saved nowhere | built |
 | Only this machine can reach a camera; alerts if anything else tries | built (DECISIONS.md, "A camera hub on the host") |
-| Bark alerts from the camera's sound (sustained barking, at most one an hour) | built |
+| Bark alerts from the camera's sound (sustained barking) | built |
+| Alarm alerts from the camera's sound (a house alarm, a car alarm, a smoke alarm, a siren) | built, **off until you switch it on** per camera |
+| Crying alerts: a dog crying, yelping or screaming, not barking | built, **off until you switch it on**; checked on one real puppy recording, so tune it to your dog |
 | Recording on motion, with the seconds before, kept your number of days | built, **off until you switch it on** per camera |
 | Playback: day picker, timeline, thumbnails, speed, play all, download, delete | built |
 | An encrypted copy of each clip in your own cloud bucket (R2 or any S3 store), sent as it records | built, off until set up |
@@ -147,6 +149,60 @@ Honest limits: it knows a dog from birdsong and speech, but it cannot tell your
 dog from the neighbour's, or from a dog on the television. It hears what the
 camera's microphone hears, so a camera with its microphone off sends nothing,
 and the listener says so.
+
+## Alarm and crying alerts
+
+    genkan iot set "Puppy cam" alarm_alerts yes        (or the Camera settings page)
+    genkan iot set "Puppy cam" cry_alerts yes
+
+The same listener and the same scores, every second, with nothing kept. The
+difference from barking is speed: an alarm going off, or a puppy with its paw
+caught in the furniture, needs a parent now, so these count seconds, not
+minutes.
+
+- **Alarm**: a second is an alarm when YAMNet scores it as a siren, an alarm,
+  a car alarm, a smoke or fire alarm, or an emergency vehicle's siren, at the
+  sensitivity (0.3) or above. **10 such seconds in the last 20** sends the
+  alert. It is **urgent** by default, so it comes through quiet hours.
+- **Crying**: a second is crying when the model hears a dog that is not
+  barking (its "Dog" score high, "Bark" and "Bow-wow" under a third of it), or
+  a clear whimper or howl. **6 such seconds in the last 15** sends the alert.
+  Urgent by default too.
+- While it carries on, a **reminder every 10 minutes** (0 turns them off).
+  Two quiet minutes end it, so the next one alerts afresh.
+
+Per camera: `alarm_sensitivity`, `alarm_seconds` (2 to 20), `alarm_repeat_min`,
+`alarm_urgent`, and the same with `cry_`. `cry_seconds` is 2 to 15 (6 by default).
+
+What the numbers rest on, measured on this box on 2026-11-17 with the
+ESC-50 sound collection (40 five-second clips of each sound) and recordings
+from Wikimedia Commons:
+
+| Sound | Seconds counted as an alarm | Seconds counted as crying |
+|---|---|---|
+| Sirens (40 clips, and two longer recordings) | 163 of 200; 94 of 128 | 0 |
+| Alarm clocks | 103 of 200 | 0 |
+| Car horns | 13 of 200, scattered | 0 |
+| Dogs barking | 0 | 4 of 200 |
+| Cats | 0 | 6 of 200 |
+| Babies crying | 0 | 0 |
+| A puppy crying in the night (48 s) | 0 | 9, never more than 5 in 15 s |
+
+Honest limits:
+
+- **Crying was checked on one real puppy recording.** No freely licensed
+  recording of a dog yelping in pain was found to test on. A puppy screaming
+  without a break should clear six seconds in fifteen easily; a puppy
+  whining in its crate came to five at most, so it stays quiet, but only
+  just, and your dog may differ. If it misses, set it more sensitive or lower the seconds;
+  if it cries wolf, the other way.
+- **Any alarm counts.** It cannot tell your house alarm from the
+  neighbour's car alarm, an ambulance going past for long enough, or an
+  alarm clock in the room. Tim asked for exactly that (2026-11-17), but a
+  house on a busy road may want the seconds higher.
+- **It hears what the microphone hears.** An indoor camera hears an alarm
+  through the walls more faintly, and an alarm far enough away may stay under
+  the sensitivity.
 
 ## Motion alerts
 

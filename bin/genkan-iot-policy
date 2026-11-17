@@ -547,6 +547,12 @@ show(){ local id; id=$(dev_id "$1"); [ -n "$id" ] || { echo "unknown device '$1'
                 '  how         '||bark_minutes||' barking minute(s) in a row ('||bark_per_minute||'+ barking seconds each, at '||bark_sensitivity||'); '||
                   CASE WHEN bark_repeat_min > 0 THEN 'reminders every '||bark_repeat_min||' min' ELSE 'no reminders' END||'; a new bout after '||bark_bout_gap_min||' quiet min; '||
                   CASE WHEN bark_urgent THEN 'urgent (through quiet hours)' ELSE 'a warning (held in quiet hours)' END||E'\n'||
+                'alarm alerts  '||CASE WHEN alarm_alerts AND reachable_from_hub THEN 'yes: '||alarm_seconds||' alarm seconds in 20, at '||alarm_sensitivity||'; '||
+                  CASE WHEN alarm_repeat_min > 0 THEN 'reminders every '||alarm_repeat_min||' min; ' ELSE 'no reminders; ' END||
+                  CASE WHEN alarm_urgent THEN 'urgent' ELSE 'a warning' END WHEN alarm_alerts THEN 'asked for, but the hub may not reach it' ELSE 'no' END||E'\n'||
+                'crying alerts '||CASE WHEN cry_alerts AND reachable_from_hub THEN 'yes: '||cry_seconds||' crying seconds in 15, at '||cry_sensitivity||'; '||
+                  CASE WHEN cry_repeat_min > 0 THEN 'reminders every '||cry_repeat_min||' min; ' ELSE 'no reminders; ' END||
+                  CASE WHEN cry_urgent THEN 'urgent' ELSE 'a warning' END WHEN cry_alerts THEN 'asked for, but the hub may not reach it' ELSE 'no' END||E'\n'||
                 'motion alerts '||CASE WHEN motion_alerts AND reachable_from_hub THEN 'yes: '||motion_kinds||', then quiet '||motion_cooldown_min||' min; '||
                   CASE WHEN motion_urgent THEN 'urgent' ELSE 'a warning' END WHEN motion_alerts THEN 'asked for, but the hub may not reach it' ELSE 'no' END||E'\n'||
                 'recording     '||CASE WHEN record_motion AND reachable_from_hub THEN 'on motion ('||motion_kinds||'), kept '||record_keep_days||' days'||
@@ -594,8 +600,11 @@ setfield(){ local id f v; id=$(dev_id "$1"); [ -n "$id" ] || { echo "unknown dev
   case "$f" in
     internet_out) case "$v" in none|vendor|full) ;; *) echo "internet_out must be none, vendor or full"; exit 1;; esac
                   v="'$v'";;
-    bark_sensitivity) [[ "$v" =~ ^0?\.[0-9]{1,2}$ ]] && python3 -c 'import sys; sys.exit(0 if 0.05 <= float(sys.argv[1]) <= 0.95 else 1)' "$v" \
-                      || { echo "bark_sensitivity is a score from 0.05 (hears more) to 0.95 (hears less); the default is 0.3"; exit 1; };;
+    bark_sensitivity|alarm_sensitivity|cry_sensitivity) [[ "$v" =~ ^0?\.[0-9]{1,2}$ ]] && python3 -c 'import sys; sys.exit(0 if 0.05 <= float(sys.argv[1]) <= 0.95 else 1)' "$v" \
+                      || { echo "$f is a score from 0.05 (hears more) to 0.95 (hears less); the default is 0.3"; exit 1; };;
+    alarm_seconds) [[ "$v" =~ ^[0-9]{1,2}$ ]] && [ "$v" -ge 2 ] && [ "$v" -le 20 ] || { echo "alarm_seconds is how many of the last 20 seconds, 2 to 20"; exit 1; };;
+    cry_seconds)   [[ "$v" =~ ^[0-9]{1,2}$ ]] && [ "$v" -ge 2 ] && [ "$v" -le 15 ] || { echo "cry_seconds is how many of the last 15 seconds, 2 to 15"; exit 1; };;
+    alarm_repeat_min|cry_repeat_min) [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -le 240 ] || { echo "$f is minutes, 0 to 240"; exit 1; };;
     bark_per_minute|bark_minutes) [[ "$v" =~ ^[0-9]{1,2}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 30 ] || { echo "$f is a whole number from 1 to 30"; exit 1; };;
     bark_repeat_min|bark_bout_gap_min) [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -le 240 ] || { echo "$f is minutes, 0 to 240"; exit 1; }
                       [ "$f" = bark_bout_gap_min ] && [ "$v" -lt 1 ] && { echo "bark_bout_gap_min is at least 1 minute"; exit 1; } ;;
@@ -605,12 +614,12 @@ setfield(){ local id f v; id=$(dev_id "$1"); [ -n "$id" ] || { echo "unknown dev
     record_cloud_days) [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 365 ] || { echo "record_cloud_days is days, 1 to 365"; exit 1; };;
     record_keep_days) [[ "$v" =~ ^[0-9]{1,2}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 60 ] || { echo "record_keep_days is days, 1 to 60"; exit 1; };;
     motion_cooldown_min) [[ "$v" =~ ^[0-9]{1,3}$ ]] && [ "$v" -ge 1 ] && [ "$v" -le 240 ] || { echo "motion_cooldown_min is minutes, 1 to 240"; exit 1; };;
-    inbound_from_wan|talk_to_iot|talk_to_personal|reachable_from_personal|reachable_from_hub|bark_alerts|bark_urgent|motion_alerts|motion_urgent|record_motion|record_cloud)
+    inbound_from_wan|talk_to_iot|talk_to_personal|reachable_from_personal|reachable_from_hub|bark_alerts|bark_urgent|alarm_alerts|alarm_urgent|cry_alerts|cry_urgent|motion_alerts|motion_urgent|record_motion|record_cloud)
                   case "$v" in yes|true|on|1) v=true;; no|false|off|0) v=false;; *) echo "$f must be yes or no"; exit 1;; esac;;
     vendor) local vid; vid=$(psqll "SELECT id FROM vendor_clouds WHERE lower(vendor)=lower('$(printf '%s' "$v" | tr -cd 'A-Za-z0-9_-')')")
             [ -n "$vid" ] || { echo "unknown vendor '$v' (see: SELECT vendor FROM vendor_clouds)"; exit 1; }
             ck_id "$vid"; f=vendor_id; v="$vid";;
-    *) echo "field must be one of: internet_out inbound_from_wan talk_to_iot talk_to_personal reachable_from_personal reachable_from_hub bark_alerts bark_sensitivity bark_per_minute bark_minutes bark_repeat_min bark_bout_gap_min bark_urgent motion_alerts motion_kinds motion_cooldown_min motion_urgent record_motion record_keep_days record_cloud record_cloud_days vendor"; exit 1;;
+    *) echo "field must be one of: internet_out inbound_from_wan talk_to_iot talk_to_personal reachable_from_personal reachable_from_hub bark_alerts bark_sensitivity bark_per_minute bark_minutes bark_repeat_min bark_bout_gap_min bark_urgent alarm_alerts alarm_sensitivity alarm_seconds alarm_repeat_min alarm_urgent cry_alerts cry_sensitivity cry_seconds cry_repeat_min cry_urgent motion_alerts motion_kinds motion_cooldown_min motion_urgent record_motion record_keep_days record_cloud record_cloud_days vendor"; exit 1;;
   esac
   psqll "INSERT INTO device_policy(device_id,$f,set_by) VALUES($id,$v,'parent')
          ON CONFLICT (device_id) DO UPDATE SET $f=$v, set_by='parent', updated_ts=now()" >/dev/null
@@ -620,8 +629,8 @@ setfield(){ local id f v; id=$(dev_id "$1"); [ -n "$id" ] || { echo "unknown dev
   # apply, so it is live within about 15 seconds either way.
   if [[ "$f" == motion_* || "$f" == record_* ]]; then
     echo "genkan-iot-policy: $f set for device $id; the dashboard picks it up within a minute"
-  elif [[ "$f" == bark_* ]]; then
-    echo "genkan-iot-policy: $f set for device $id; the bark listener picks it up within a minute"
+  elif [[ "$f" == bark_* || "$f" == alarm_* || "$f" == cry_* ]]; then
+    echo "genkan-iot-policy: $f set for device $id; the sound listener picks it up within a minute"
   elif [ "$f" = reachable_from_hub ]; then
     echo "genkan-iot-policy: $f set for device $id; the gateway picks it up within 15 seconds"
   else

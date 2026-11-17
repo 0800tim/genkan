@@ -231,7 +231,9 @@ Today the `alerts` table is written by these:
 | `iot-policy` | `bin/genkan-iot-policy` when the household policy does not apply cleanly | `warn` / `urgent` |
 | `gateway` | `gateway/entrypoint.sh`, mostly the segment guard | `urgent` |
 | `motion` | the dashboard (dashboard/cameras.mjs): a camera with motion alerts on saw what the parent chose (movement, a person, a pet, a vehicle), from the camera's own detection. Then quiet for the camera's gap (10 minutes) | `warn`, or `urgent` if set |
-| `bark` | `genkan-barkwatch` (docs/CAMERAS.md): a camera with bark alerts on has heard a dog barking in each of five minutes in a row. At most one an hour per camera | `warn` |
+| `bark` | `genkan-barkwatch` (docs/CAMERAS.md): a camera with bark alerts on has heard a dog barking for the camera's number of minutes in a row (2 by default), then a reminder every 10 minutes while it carries on | `warn`, or `urgent` if set |
+| `alarm` | `genkan-barkwatch`: a camera with alarm alerts on has heard an alarm or a siren (a house alarm, a car alarm, a smoke alarm) on 10 of the last 20 seconds, then a reminder every 10 minutes while it sounds | `urgent` by default, so it comes through quiet hours |
+| `dog-cry` | `genkan-barkwatch`: a camera with crying alerts on has heard a dog crying or yelping, not barking, on 6 of the last 15 seconds | `urgent` by default |
 | `camera` | `gateway/entrypoint.sh`, the camera watch: something other than the camera hub reached for a camera a parent named for it, or that camera tried to start a conversation with the host, the house network or the tailnet. Once per source, camera and port a day | `urgent` (the hub's own address on a port it may not use: `warn`) |
 | `dns-ingest` | `bin/genkan-dnslog` when it cannot read AdGuard's query log | `urgent` |
 | `house-lan` | `bin/genkan-segwatch`, a child's device seen on the house network (at most once per device every six hours) | `warn` |

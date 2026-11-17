@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# genkan:summary=The camera hub's bark listener: the rule that decides "sustained", and the whole chain from a stand-in camera to an alert row.
+# genkan:summary=The camera hub's sound listener: the rules for barking, alarms and crying, and the whole chain from a stand-in camera to an alert row.
 #
 # config/cameras/barkwatch/barkwatch.py (docs/CAMERAS.md). Two halves:
 #
-#   1. the rule, on made-up seconds: barking minutes in a row start a bout and
-#      alert once; reminders follow while it carries on; quiet minutes end the
-#      bout; one loud minute does not count; settings change it live
+#   1. the rules, on made-up seconds: barking minutes in a row start a bout
+#      and alert once; reminders follow while it carries on; quiet minutes end
+#      the bout; one loud minute does not count; settings change it live. And
+#      the seconds rule for alarms and crying: ten alarm seconds in twenty
+#      alert, a car horn's few do not; five crying seconds in fifteen alert,
+#      a puppy whining in its crate (the pattern measured on a real one) does
+#      not; a crying second is a dog that is not barking.
 #   2. the real thing, end to end: a stand-in camera (go2rtc serving a dog
 #      recording as A-law sound, as a Tapo does) -> the hub's go2rtc behind
 #      its password -> the listener's own image -> one 'bark' alert in a
-#      throwaway database. The same chain with birdsong raises nothing.
+#      throwaway database. The same chain with birdsong raises nothing, and
+#      one carrying a siren raises one urgent 'alarm' alert. The barking dog
+#      raises no alarm and no crying.
 #
-# Half 2 needs two short public recordings (ESC-50, fetched into a temporary
+# Half 2 needs three short public recordings (ESC-50, fetched into a temporary
 # folder and never kept) and the go2rtc and listener images; it says SKIP,
 # not PASS, when it cannot have them. Nothing here touches a real camera or
 # the household database.
@@ -68,6 +74,32 @@ r = Sustained(threshold=0.3, per_minute=3, minutes=2, repeat_min=10, bout_gap_mi
 for s in range(120): k += r.add(s, 0.9 if s % 60 < 4 else 0.01) is not None
 r.tune(0.3, 3, 5, 10, 10)   # the page raised it to five minutes mid-bout
 print("tuned", k)
+
+from barkwatch import Burst, cry_score
+def burst(hits, seconds, **kw):
+    """hits: the seconds that sounded like the thing. Returns the alerts."""
+    b = Burst(**{**dict(threshold=0.3, need=10, window=20, repeat_min=10), **kw}); out = []
+    for t in range(seconds):
+        got = b.add(t, 0.9 if t in hits else 0.01)
+        if got: out.append((t, got[0]))
+    return out
+show2 = lambda name, a: print(name, len(a), " ".join("%s@%d" % (k, t) for t, k in a) or "-")
+show2("alarm",     burst(set(range(5, 400)), 400))
+show2("horn",      burst({3, 4, 5, 30, 31, 32, 60, 61, 62}, 120))
+show2("alarmlong", burst(set(range(0, 1500)), 1500))
+show2("alarmgap",  burst(set(range(0, 60)) | set(range(200, 260)), 300))
+show2("alarmback", burst(set(range(0, 60)) | set(range(100, 160)), 200))
+show2("cry",       burst(set(range(10, 40)), 60, need=6, window=15))
+show2("whine",     burst({4, 7, 22, 23, 26, 27, 36, 43, 45}, 48, need=6, window=15))
+def sec(**cls):
+    s = [0.0] * 521
+    for k, v in dict(dog=69, bark=70, bowwow=73, howl=72, whimper=75).items():
+        s[v] = cls.get(k, 0.0)
+    return s
+print("cryscore", "%.2f %.2f %.2f %.2f" % (cry_score(sec(dog=0.74, bark=0.02, bowwow=0.0)),     # the puppy, measured
+                                          cry_score(sec(dog=0.89, bark=0.50, bowwow=0.33)),    # barking, measured
+                                          cry_score(sec(whimper=0.5)),
+                                          cry_score(sec())))
 PY2
 v(){ awk -v k="$1" '$1==k {print $2}' "$WORK/rule.out"; }
 line(){ grep "^$1 " "$WORK/rule.out"; }
@@ -81,16 +113,24 @@ case "$(line shortgap)" in "shortgap 1 start@1"*) ok "five quiet minutes do not:
 [ "$(v quietdog)" = 0 ] && ok "a couple of woofs a minute is not barking a lot" || bad "quiet dog: $(line quietdog)"
 [ "$(v silence)" = 2 ] && ok "half an hour with no sound at all ends the bout too" || bad "silence: $(line silence)"
 [ "$(v tuned)" = 1 ] && ok "settings can change while it is listening" || bad "tuned: $(line tuned)"
+[ "$(line alarm)" = "alarm 1 start@14" ] && ok "an alarm: one alert at its tenth second in twenty" || bad "alarm: $(line alarm)"
+[ "$(v horn)" = 0 ] && ok "a car horn now and then is not an alarm" || bad "horn: $(line horn)"
+[ "$(line alarmlong)" = "alarmlong 3 start@9 still@609 still@1209" ] && ok "an alarm that keeps going: a reminder every ten minutes" || bad "long alarm: $(line alarmlong)"
+[ "$(line alarmgap)" = "alarmgap 2 start@9 start@209" ] && ok "two quiet minutes end it, so the next alarm alerts afresh" || bad "alarm gap: $(line alarmgap)"
+[ "$(line alarmback)" = "alarmback 1 start@9" ] && ok "a short pause in the same alarm is not a new one" || bad "alarm back: $(line alarmback)"
+[ "$(line cry)" = "cry 1 start@15" ] && ok "a dog crying without a break: one alert at its sixth second" || bad "cry: $(line cry)"
+[ "$(v whine)" = 0 ] && ok "a puppy whining in its crate (the measured pattern) is not" || bad "whine: $(line whine)"
+[ "$(line cryscore)" = "cryscore 0.74 0.00 0.50 0.00" ] && ok "a crying second is a dog that is not barking, or a whimper" || bad "cry score: $(line cryscore)"
 
 echo "== 2. the whole chain =="
 have(){ command -v "$1" >/dev/null; }
 if ! have docker || ! have curl; then skp "docker or curl missing, so the chain is not run"; else
   F="$WORK/fix"; mkdir -p "$F"
-  for f in 1-100032-A-0 1-100038-A-14; do
+  for f in 1-100032-A-0 1-100038-A-14 3-58772-A-42; do
     curl -sfL --max-time 30 -o "$F/$f.wav" "https://raw.githubusercontent.com/karolpiczak/ESC-50/master/audio/$f.wav" || rm -f "$F/$f.wav"
   done
-  if [ ! -s "$F/1-100032-A-0.wav" ] || [ ! -s "$F/1-100038-A-14.wav" ]; then
-    skp "the two ESC-50 recordings could not be fetched, so the chain is not run"
+  if [ ! -s "$F/1-100032-A-0.wav" ] || [ ! -s "$F/1-100038-A-14.wav" ] || [ ! -s "$F/3-58772-A-42.wav" ]; then
+    skp "the three ESC-50 recordings could not be fetched, so the chain is not run"
   elif ! docker image inspect alexxit/go2rtc:1.9.12 >/dev/null 2>&1 && ! docker pull -q alexxit/go2rtc:1.9.12 >/dev/null 2>&1; then
     skp "the go2rtc image is not available, so the chain is not run"
   elif ! docker build -q -t genkan-barkwatch:test "$R/config/cameras/barkwatch" >"$WORK/build.log" 2>&1; then
@@ -103,9 +143,13 @@ if ! have docker || ! have curl; then skp "docker or curl missing, so the chain 
     sql(){ docker exec -i "$PG" psql -U postgres -d "$DB" -tAc "$1" </dev/null; }
     sql "INSERT INTO devices(mac,label,reserved_ip,kind,category,is_active) VALUES
            ('cc:dd:ee:00:00:11','Puppy cam','192.0.2.11','camera','iot',true),
-           ('cc:dd:ee:00:00:12','Garden cam','192.0.2.12','camera','iot',true)" >/dev/null
-    sql "INSERT INTO device_policy(device_id,reachable_from_hub,bark_alerts,set_by) SELECT id,true,true,'test' FROM devices" >/dev/null
+           ('cc:dd:ee:00:00:12','Garden cam','192.0.2.12','camera','iot',true),
+           ('cc:dd:ee:00:00:13','Front door','192.0.2.13','camera','iot',true)" >/dev/null
+    # The dog camera listens for all three; the siren camera for alarms only.
+    sql "INSERT INTO device_policy(device_id,reachable_from_hub,bark_alerts,alarm_alerts,cry_alerts,set_by)
+         SELECT id,true,label<>'Front door',label<>'Garden cam',label='Puppy cam','test' FROM devices" >/dev/null
     P1=$(sql "SELECT id FROM devices WHERE label='Puppy cam'"); P2=$(sql "SELECT id FROM devices WHERE label='Garden cam'")
+    P3=$(sql "SELECT id FROM devices WHERE label='Front door'")
     B=$(( 26000 + $$ % 3000 )); HUBPASS="hub$$pass"
     cat > "$WORK/cam.yaml" <<EOF
 api:
@@ -119,6 +163,7 @@ srtp:
 streams:
   dog: "exec:ffmpeg -hide_banner -re -stream_loop -1 -i /f/1-100032-A-0.wav -f lavfi -i testsrc=size=160x120:rate=2 -c:v libx264 -preset ultrafast -g 4 -c:a pcm_alaw -ar 8000 -ac 1 -rtsp_transport tcp -f rtsp {output}"
   birds: "exec:ffmpeg -hide_banner -re -stream_loop -1 -i /f/1-100038-A-14.wav -f lavfi -i testsrc=size=160x120:rate=2 -c:v libx264 -preset ultrafast -g 4 -c:a pcm_alaw -ar 8000 -ac 1 -rtsp_transport tcp -f rtsp {output}"
+  siren: "exec:ffmpeg -hide_banner -re -stream_loop -1 -i /f/3-58772-A-42.wav -f lavfi -i testsrc=size=160x120:rate=2 -c:v libx264 -preset ultrafast -g 4 -c:a pcm_alaw -ar 8000 -ac 1 -rtsp_transport tcp -f rtsp {output}"
 EOF
     cat > "$WORK/hub.yaml" <<EOF
 api:
@@ -135,6 +180,7 @@ srtp:
 streams:
   cam${P1}_sd: "rtsp://127.0.0.1:$((B+1))/dog"
   cam${P2}_sd: "rtsp://127.0.0.1:$((B+1))/birds"
+  cam${P3}_sd: "rtsp://127.0.0.1:$((B+1))/siren"
 EOF
     set -- $CONTS
     docker run -d --name "$1" --network host --read-only --tmpfs /tmp -m 256m -v "$F:/f:ro" -v "$WORK/cam.yaml:/config/go2rtc.yaml:ro" alexxit/go2rtc:1.9.12 >/dev/null
@@ -159,6 +205,17 @@ EOF
     logs=$(docker logs "$3" 2>&1)
     case "$logs" in *"$HUBPASS"*|*"$PW"*) bad "the listener logged a password";; *) ok "the listener's log carries no password";; esac
     case "$logs" in *"listening to the Puppy cam"*) ok "and says what it is listening to";; *) bad "listener log: $(printf '%s' "$logs" | tail -3)";; esac
+    # The siren: ten alarm seconds in twenty, on real seconds whatever the
+    # test does to minutes, so give it half a minute past the first alert.
+    for _ in $(seq 1 40); do [ "$(sql "SELECT count(*) FROM alerts WHERE category='alarm'")" -ge 1 ] && break; sleep 1; done
+    arows=$(sql "SELECT severity||' '||detail FROM alerts WHERE category='alarm' ORDER BY id")
+    case "$arows" in "urgent The Front door can hear an alarm or a siren, since about "*)
+      [ "$(printf '%s\n' "$arows" | grep -c .)" = 1 ] && ok "a siren, through the camera and the hub, raises one urgent alarm alert" || bad "more than one alarm alert: $arows";;
+      *) bad "siren alerts: '$arows' ($(docker logs "$3" 2>&1 | tail -3 | tr '\n' ' '))";; esac
+    printf '%s\n' "$arows" | grep -q 'Puppy cam' && bad "the barking dog raised an alarm" || ok "the barking dog raises no alarm"
+    [ "$(sql "SELECT count(*) FROM alerts WHERE category='dog-cry'")" = 0 ] && ok "and no crying: barking is not crying" \
+      || bad "crying alerts: $(sql "SELECT detail FROM alerts WHERE category='dog-cry'")"
+    [ "$(sql "SELECT count(*) FROM alerts WHERE category='bark' AND detail LIKE '%Front door%'")" = 0 ] && ok "the siren camera, with bark alerts off, raises no bark alert" || bad "the siren camera raised a bark alert"
     [ "$(docker inspect -f '{{.Config.User}}' "$3")" = nobody ] && ok "it runs as nobody, read-only" || bad "listener user"
     # "since about HH:MM" is the box's own time, not UTC (the slim image has
     # no zone of its own; compose mounts the box's).

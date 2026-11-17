@@ -141,6 +141,40 @@ ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_minutes int;
 ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_repeat_min int;
 ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_bout_gap_min int;
 ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS bark_urgent boolean;
+-- Alarm and crying alerts, from the same listener and the same second-by-
+-- second scores (Tim, 2026-11-17: the house alarm, a car alarm, and the
+-- puppy screaming with a paw caught). Seconds, not minutes: N of the last
+-- 20 seconds sounded like an alarm, or N of the last 15 like a dog crying.
+-- NULL means the default below. docs/CAMERAS.md, "Alarm and crying alerts".
+--   alarm_alerts       on or off (off)
+--   alarm_sensitivity  a second counts as an alarm at this score or above (0.3)
+--   alarm_seconds      alarm seconds in 20 that raise the alert (10)
+--   alarm_repeat_min   a reminder this often while it sounds; 0 = none (10)
+--   alarm_urgent       urgent, so it comes through quiet hours (true: an
+--                      alarm at 3am is the one a parent wants then)
+--   cry_alerts, cry_sensitivity (0.3), cry_seconds in 15 (6),
+--   cry_repeat_min (10), cry_urgent (true), the same for a dog crying
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS alarm_alerts boolean;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS alarm_sensitivity real;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS alarm_seconds int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS alarm_repeat_min int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS alarm_urgent boolean;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS cry_alerts boolean;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS cry_sensitivity real;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS cry_seconds int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS cry_repeat_min int;
+ALTER TABLE device_policy ADD COLUMN IF NOT EXISTS cry_urgent boolean;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='device_policy_sound_ck') THEN
+    ALTER TABLE device_policy ADD CONSTRAINT device_policy_sound_ck CHECK (
+      (alarm_sensitivity IS NULL OR alarm_sensitivity BETWEEN 0.05 AND 0.95) AND
+      (alarm_seconds IS NULL OR alarm_seconds BETWEEN 2 AND 20) AND
+      (alarm_repeat_min IS NULL OR alarm_repeat_min BETWEEN 0 AND 240) AND
+      (cry_sensitivity IS NULL OR cry_sensitivity BETWEEN 0.05 AND 0.95) AND
+      (cry_seconds IS NULL OR cry_seconds BETWEEN 2 AND 15) AND
+      (cry_repeat_min IS NULL OR cry_repeat_min BETWEEN 0 AND 240));
+  END IF;
+END $$;
 -- Motion alerts, per camera, from the camera's own detection over ONVIF
 -- events (dashboard/cameras.mjs, "Motion alerts"). NULL means the default.
 --   motion_alerts        on or off (off)
@@ -288,6 +322,16 @@ SELECT d.id                                   AS device_id,
        coalesce(p.bark_repeat_min, 10)        AS bark_repeat_min,
        coalesce(p.bark_bout_gap_min, 10)      AS bark_bout_gap_min,
        coalesce(p.bark_urgent, false)         AS bark_urgent,
+       coalesce(p.alarm_alerts, false)        AS alarm_alerts,
+       coalesce(p.alarm_sensitivity, 0.3)     AS alarm_sensitivity,
+       coalesce(p.alarm_seconds, 10)          AS alarm_seconds,
+       coalesce(p.alarm_repeat_min, 10)       AS alarm_repeat_min,
+       coalesce(p.alarm_urgent, true)         AS alarm_urgent,
+       coalesce(p.cry_alerts, false)          AS cry_alerts,
+       coalesce(p.cry_sensitivity, 0.3)       AS cry_sensitivity,
+       coalesce(p.cry_seconds, 6)             AS cry_seconds,
+       coalesce(p.cry_repeat_min, 10)         AS cry_repeat_min,
+       coalesce(p.cry_urgent, true)           AS cry_urgent,
        coalesce(p.motion_alerts, false)       AS motion_alerts,
        coalesce(p.motion_kinds, 'motion,people') AS motion_kinds,
        coalesce(p.motion_cooldown_min, 10)    AS motion_cooldown_min,
@@ -315,7 +359,9 @@ CREATE VIEW hub_camera_ips AS
 SELECT e.ip, e.device_id, e.name, e.bark_alerts, d.mac::text AS mac,
        e.bark_sensitivity, e.bark_per_minute, e.bark_minutes, e.bark_repeat_min, e.bark_bout_gap_min, e.bark_urgent,
        e.motion_alerts, e.motion_kinds, e.motion_cooldown_min, e.motion_urgent,
-       e.record_motion, e.record_keep_days, e.record_cloud, e.record_cloud_days
+       e.record_motion, e.record_keep_days, e.record_cloud, e.record_cloud_days,
+       e.alarm_alerts, e.alarm_sensitivity, e.alarm_seconds, e.alarm_repeat_min, e.alarm_urgent,
+       e.cry_alerts, e.cry_sensitivity, e.cry_seconds, e.cry_repeat_min, e.cry_urgent
   FROM device_policy_effective e JOIN devices d ON d.id = e.device_id
  WHERE e.reachable_from_hub;
 

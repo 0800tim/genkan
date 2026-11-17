@@ -146,7 +146,10 @@ case "${1:-status}" in
           # environment of this one command and nowhere else.
           # Its own database role, kids_bark, when a parent has given it a
           # password (KIDS_BARK_DB_URL); the dashboard's login until then.
-          prof=(); bark="$(psqll "SELECT count(*) FROM hub_camera_ips WHERE bark_alerts" 2>/dev/null)"
+          # Barking, alarms and crying all come from it; a database not yet
+          # migrated for the last two still counts barking.
+          prof=(); bark="$(psqll "SELECT count(*) FROM hub_camera_ips WHERE bark_alerts OR alarm_alerts OR cry_alerts" 2>/dev/null \
+                           || psqll "SELECT count(*) FROM hub_camera_ips WHERE bark_alerts" 2>/dev/null)"
           bdb="$(secret KIDS_BARK_DB_URL)"
           [ "${bark:-0}" -gt 0 ] 2>/dev/null || bark=0
           if [ -z "$bdb" ]; then bdb="$(secret KIDS_DB_URL)"
@@ -156,7 +159,7 @@ case "${1:-status}" in
           GENKAN_CAMERAS_CONFIG="$OUT" GENKAN_GO2RTC_PASS="$(secret GENKAN_GO2RTC_PASS)" KIDS_DB_URL="$bdb" \
             docker compose -f "$COMPOSE" "${prof[@]}" up -d --build --force-recreate --remove-orphans 2>&1 | mask
           say "go2rtc is up on 127.0.0.1:1984. The dashboard's Cameras page uses it."
-          [ ${#prof[@]} -gt 0 ] && say "the bark listener is up ($bark camera(s) with bark alerts on; switching them on for another takes a minute)";;
+          [ ${#prof[@]} -gt 0 ] && say "the sound listener is up ($bark camera(s) with a sound alert on: barking, an alarm or crying; switching one on takes a minute)";;
   down)   docker compose -f "$COMPOSE" --profile bark down 2>&1 | mask;;
   barklog) docker logs --tail "${2:-50}" genkan-barkwatch 2>&1 | mask;;
   logs)   docker logs --tail "${2:-100}" genkan-cameras 2>&1 | mask;;
